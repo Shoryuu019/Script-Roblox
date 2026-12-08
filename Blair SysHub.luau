@@ -1,7 +1,7 @@
 --[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
 
 -- ============================================================
--- COMPATIBILITY HELPERS & MULTI-URL FALLBACK
+-- COMPATIBILITY HELPERS & SAFE LOADER (Bypass Delta Error 404/429)
 -- ============================================================
 local httpGet, loadCode, getHiddenUi
 
@@ -49,10 +49,10 @@ do
     end
 end
 
--- === Load WindUI dengan Multi-URL Fallback (Bypass 429 Error) ===
+-- === Load WindUI (CDN Fallback - Anti 404/429 di Mobile) ===
 local WindUI
 do
-    -- Daftar URL alternatif (CDN & Raw) agar tidak kena Rate Limit GitHub
+    -- Menggunakan jsDelivr & Statically (CDN yang ramah terhadap Mobile Executor)
     local urls = {
         "https://cdn.jsdelivr.net/gh/Footagesus/WindUI@main/dist/main.lua",
         "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
@@ -62,11 +62,11 @@ do
     local src = nil
     for _, url in ipairs(urls) do
         src = httpGet(url)
-        if src and #src > 100 then break end -- Jika berhasil dapet kode, keluar dari loop
+        if src and #src > 100 then break end 
     end
 
     if not src then
-        warn("[SysHub] Gagal download WindUI. Koneksi diblokir atau Rate Limit.")
+        warn("[SysHub] GAGAL TOTAL: Tidak dapat terhubung ke server manapun untuk mengunduh WindUI.")
         return
     end
     
