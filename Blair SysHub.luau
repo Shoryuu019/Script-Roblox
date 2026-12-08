@@ -1,81 +1,55 @@
 --[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
 
 -- ============================================================
--- COMPATIBILITY HELPERS & SAFE LOADER (Bypass Delta Error 404/429)
+-- LOADER WINDUI (ANTI 404 DELTA MOBILE)
 -- ============================================================
-local httpGet, loadCode, getHiddenUi
-
+local WindUI
 do
-    local httpFuncs = {}
-    if syn and type(syn.request) == "function" then table.insert(httpFuncs, syn.request) end
-    if http and type(http.request) == "function" then table.insert(httpFuncs, http.request) end
-    if type(request) == "function" then table.insert(httpFuncs, request) end
-
-    function httpGet(url)
-        for _, fn in ipairs(httpFuncs) do
+    -- Fungsi untuk mengunduh dengan aman
+    local function safeHttpGet(url)
+        local funcs = {}
+        if syn and syn.request then table.insert(funcs, syn.request) end
+        if http and http.request then table.insert(funcs, http.request) end
+        if request then table.insert(funcs, request) end
+        
+        for _, fn in ipairs(funcs) do
             local ok, res = pcall(fn, {Url = url, Method = "GET"})
-            if ok and type(res) == "table" and res.Body and #res.Body > 0 then
-                return res.Body
-            end
+            if ok and res and res.Body and #res.Body > 100 then return res.Body end
         end
+        
         local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and body and #body > 0 then return body end
+        if ok and body and #body > 100 then return body end
+        
         local ok2, body2 = pcall(function() return game:HttpGetAsync(url) end)
-        if ok2 and body2 and #body2 > 0 then return body2 end
+        if ok2 and body2 and #body2 > 100 then return body2 end
+        
         return nil
     end
 
-    function loadCode(src)
-        if type(src) ~= "string" or #src == 0 then return nil, "source is empty" end
-        if type(loadstring) == "function" then
-            local fn = loadstring(src)
-            if fn then return fn end
-        end
-        if type(load) == "function" then
-            local fn = load(src)
-            if fn then return fn end
-        end
-        return nil, "no load/loadstring available"
-    end
-
-    function getHiddenUi()
-        if type(gethui) == "function" then
-            local ok, ui = pcall(gethui)
-            if ok and ui then return ui end
-        end
-        local ok, ui = pcall(function() return game:GetService("CoreGui") end)
-        if ok and ui then return ui end
-        return game:GetService("Workspace")
-    end
-end
-
--- === Load WindUI (CDN Fallback - Anti 404/429 di Mobile) ===
-local WindUI
-do
-    -- Menggunakan jsDelivr & Statically (CDN yang ramah terhadap Mobile Executor)
+    -- Gunakan link RAW (Jarang diblokir dibanding link Release)
     local urls = {
-        "https://cdn.jsdelivr.net/gh/Footagesus/WindUI@main/dist/main.lua",
         "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+        "https://cdn.jsdelivr.net/gh/Footagesus/WindUI@main/dist/main.lua",
         "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
     }
-    
+
     local src = nil
     for _, url in ipairs(urls) do
-        src = httpGet(url)
-        if src and #src > 100 then break end 
+        src = safeHttpGet(url)
+        if src then break end
     end
 
     if not src then
-        warn("[SysHub] GAGAL TOTAL: Tidak dapat terhubung ke server manapun untuk mengunduh WindUI.")
+        warn("[SysHub] Gagal download WindUI. Koneksi diblokir total oleh Delta.")
         return
     end
-    
-    local fn, err = loadCode(src)
+
+    local fn, err = loadstring(src)
     if not fn then
         warn("[SysHub] Gagal compile WindUI: " .. tostring(err))
         return
     end
-    
+
     local ok, result = pcall(fn)
     if not ok or not result then
         warn("[SysHub] Gagal eksekusi WindUI: " .. tostring(result))
@@ -84,6 +58,9 @@ do
     WindUI = result
 end
 
+-- ============================================================
+-- MAIN SCRIPT
+-- ============================================================
 local Window = WindUI:CreateWindow({
     Title = "SysHub - Blair"; Icon = "rbxassetid://140026247905567";
     Author = "Premium"; Folder = "SysHub";
