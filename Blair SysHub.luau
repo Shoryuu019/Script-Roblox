@@ -1,5 +1,75 @@
 --[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
-local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Shoryuu019/Script-Roblox/refs/heads/main/mainUI.lua"))()
+
+-- ============================================================
+-- COMPATIBILITY HELPERS (Delta / Synapse / Fluxus / dll)
+-- ============================================================
+local httpGet, loadCode, getHiddenUi
+
+do
+    local httpFuncs = {}
+    if syn and type(syn.request) == "function" then table.insert(httpFuncs, syn.request) end
+    if http and type(http.request) == "function" then table.insert(httpFuncs, http.request) end
+    if type(request) == "function" then table.insert(httpFuncs, request) end
+
+    function httpGet(url)
+        for _, fn in ipairs(httpFuncs) do
+            local ok, res = pcall(fn, {Url = url, Method = "GET"})
+            if ok and type(res) == "table" and res.Body and #res.Body > 0 then
+                return res.Body
+            end
+        end
+        local ok, body = pcall(function() return game:HttpGet(url) end)
+        if ok and body then return body end
+        local ok2, body2 = pcall(function() return game:HttpGetAsync(url) end)
+        if ok2 and body2 then return body2 end
+        return nil
+    end
+
+    function loadCode(src)
+        if type(src) ~= "string" or #src == 0 then return nil, "source is empty" end
+        if type(loadstring) == "function" then
+            local fn = loadstring(src)
+            if fn then return fn end
+        end
+        if type(load) == "function" then
+            local fn = load(src)
+            if fn then return fn end
+        end
+        return nil, "no load/loadstring available"
+    end
+
+    function getHiddenUi()
+        if type(gethui) == "function" then
+            local ok, ui = pcall(gethui)
+            if ok and ui then return ui end
+        end
+        local ok, ui = pcall(function() return game:GetService("CoreGui") end)
+        if ok and ui then return ui end
+        return game:GetService("Workspace")
+    end
+end
+
+-- === Load WindUI dengan aman ===
+local WindUI
+do
+    local src = httpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
+    if not src then
+        warn("[SysHub] Gagal download WindUI (HTTP). Pastikan executor support HttpGet/request.")
+        return
+    end
+    local fn, err = loadCode(src)
+    if not fn then
+        warn("[SysHub] Gagal compile WindUI: " .. tostring(err))
+        return
+    end
+    local ok, result = pcall(fn)
+    if not ok or not result then
+        warn("[SysHub] Gagal eksekusi WindUI: " .. tostring(result))
+        return
+    end
+    WindUI = result
+end
+
 local Window = WindUI:CreateWindow({
     Title = "SysHub - Blair"; Icon = "rbxassetid://140026247905567";
     Author = "Premium"; Folder = "SysHub";
@@ -1307,7 +1377,7 @@ local function findMobileSprintButton()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     if pg then scanForSprintButtonIn(pg) end
     if MobileSprintButton and MobileSprintButton.Parent then return end
-    pcall(function() scanForSprintButtonIn(game:GetService("CoreGui")) end)
+    pcall(function() scanForSprintButtonIn(getHiddenUi()) end)
 end
 
 local cachedTouchCheck = false
@@ -1394,7 +1464,7 @@ end)
 
 task.spawn(function()
     pcall(function()
-        local cg = game:GetService("CoreGui")
+        local cg = getHiddenUi()
         cg.DescendantAdded:Connect(function(d)
             if MobileSprintButton and MobileSprintButton.Parent then return end
             task.wait(0.1); tryHookCandidate(d)
@@ -1637,8 +1707,13 @@ end
 -- ============================================================
 local espFolder = Instance.new("Folder")
 espFolder.Name = "SysHub_ESP_Holder"
-pcall(function() espFolder.Parent = game:GetService("CoreGui") end)
-if not espFolder.Parent then espFolder.Parent = Workspace end
+do
+    local ui = getHiddenUi()
+    local ok = pcall(function() espFolder.Parent = ui end)
+    if not ok or not espFolder.Parent then
+        pcall(function() espFolder.Parent = Workspace end)
+    end
+end
 
 local espTrackers = {Ghost = {}, GhostRoom = {}, Cursed = {}, BooBoo = {}, Breaker = {}, Teammates = {}}
 local espEnabled = {Ghost = false, GhostRoom = false, Cursed = false, BooBoo = false, Breaker = false, Teammates = false}
