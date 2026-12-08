@@ -1,46 +1,45 @@
 --[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
 
 -- ============================================================
--- LOADER WINDUI (ANTI 404 DELTA MOBILE)
+-- BYPASS LOADER (MULTI-MIRROR & ANTI-404)
 -- ============================================================
 local WindUI
 do
-    -- Fungsi untuk mengunduh dengan aman
-    local function safeHttpGet(url)
-        local funcs = {}
-        if syn and syn.request then table.insert(funcs, syn.request) end
-        if http and http.request then table.insert(funcs, http.request) end
-        if request then table.insert(funcs, request) end
+    local function fetchUrl(url)
+        local success, result = pcall(function() return game:HttpGet(url) end)
+        if success and result and #result > 100 then return result end
         
-        for _, fn in ipairs(funcs) do
-            local ok, res = pcall(fn, {Url = url, Method = "GET"})
+        -- Coba fallback request
+        local req = syn and syn.request or http and http.request or request
+        if req then
+            local ok, res = pcall(req, {Url = url, Method = "GET"})
             if ok and res and res.Body and #res.Body > 100 then return res.Body end
         end
-        
-        local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and body and #body > 100 then return body end
-        
-        local ok2, body2 = pcall(function() return game:HttpGetAsync(url) end)
-        if ok2 and body2 and #body2 > 100 then return body2 end
         
         return nil
     end
 
-    -- Gunakan link RAW (Jarang diblokir dibanding link Release)
+    -- Daftar Mirror (CDN alternatif yang tidak diblokir Delta)
     local urls = {
-        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
         "https://cdn.jsdelivr.net/gh/Footagesus/WindUI@main/dist/main.lua",
+        "https://raw.githack.com/Footagesus/WindUI/main/dist/main.lua",
+        "https://gitcdn.link/repo/Footagesus/WindUI/main/dist/main.lua",
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
         "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
     }
 
     local src = nil
     for _, url in ipairs(urls) do
-        src = safeHttpGet(url)
-        if src then break end
+        print("[SysHub] Mencoba unduh WindUI dari: " .. url)
+        src = fetchUrl(url)
+        if src then
+            print("[SysHub] Berhasil terhubung!")
+            break 
+        end
     end
 
     if not src then
-        warn("[SysHub] Gagal download WindUI. Koneksi diblokir total oleh Delta.")
+        warn("[SysHub] GAGAL: Jaringan Delta memblokir semua server. Gunakan VPN atau PC.")
         return
     end
 
