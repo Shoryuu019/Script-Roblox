@@ -1,7 +1,7 @@
 --[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
 
 -- ============================================================
--- COMPATIBILITY HELPERS (Delta / Synapse / Fluxus / dll)
+-- COMPATIBILITY HELPERS & MULTI-URL FALLBACK
 -- ============================================================
 local httpGet, loadCode, getHiddenUi
 
@@ -19,9 +19,9 @@ do
             end
         end
         local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and body then return body end
+        if ok and body and #body > 0 then return body end
         local ok2, body2 = pcall(function() return game:HttpGetAsync(url) end)
-        if ok2 and body2 then return body2 end
+        if ok2 and body2 and #body2 > 0 then return body2 end
         return nil
     end
 
@@ -49,19 +49,33 @@ do
     end
 end
 
--- === Load WindUI dengan aman ===
+-- === Load WindUI dengan Multi-URL Fallback (Bypass 429 Error) ===
 local WindUI
 do
-    local src = httpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
+    -- Daftar URL alternatif (CDN & Raw) agar tidak kena Rate Limit GitHub
+    local urls = {
+        "https://cdn.jsdelivr.net/gh/Footagesus/WindUI@main/dist/main.lua",
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
+    }
+    
+    local src = nil
+    for _, url in ipairs(urls) do
+        src = httpGet(url)
+        if src and #src > 100 then break end -- Jika berhasil dapet kode, keluar dari loop
+    end
+
     if not src then
-        warn("[SysHub] Gagal download WindUI (HTTP). Pastikan executor support HttpGet/request.")
+        warn("[SysHub] Gagal download WindUI. Koneksi diblokir atau Rate Limit.")
         return
     end
+    
     local fn, err = loadCode(src)
     if not fn then
         warn("[SysHub] Gagal compile WindUI: " .. tostring(err))
         return
     end
+    
     local ok, result = pcall(fn)
     if not ok or not result then
         warn("[SysHub] Gagal eksekusi WindUI: " .. tostring(result))
@@ -1585,7 +1599,7 @@ local function findGeneratorCFrame()
 end
 
 -- ============================================================
--- GHOSTSWEEPER AUTO-FLAG (Berdasarkan source code decompiled)
+-- GHOSTSWEEPER AUTO-FLAG
 -- ============================================================
 local function findGhostSweeperGui()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -1703,7 +1717,7 @@ local function installGhostSweeperHook()
 end
 
 -- ============================================================
--- ESP (unchanged)
+-- ESP
 -- ============================================================
 local espFolder = Instance.new("Folder")
 espFolder.Name = "SysHub_ESP_Holder"
@@ -2157,7 +2171,6 @@ SecArcade:Toggle({
                 autoFlagBombsEnabled = false
                 return
             end
-            -- Coba langsung flag jika ada board yang sudah siap
             if ghostSweeperLatestBoard and ghostSweeperLatestBoard.Placed and ghostSweeperLatestBoard ~= ghostSweeperLastFlaggedBoard then
                 local count = applyGhostFlagsToBoard(ghostSweeperLatestBoard)
                 if count > 0 then
@@ -2232,7 +2245,6 @@ task.spawn(function()
             if currentRoomZone then removeESPSingle("GhostRoom", currentRoomZone); currentRoomZone = nil end
             StaminaNumberValues, StaminaAttrTargets = {}, {}; LastStaminaScan = 0; LastForceStamina = 0; LastRemoteRetry = 0
             lastHuntNotify = 0; statusUpdateFailures = 0
-            -- GhostSweeper: reset last flagged board (boleh flag board baru meski reference sama)
             ghostSweeperLastFlaggedBoard = nil
             for tag in pairs(espTrackers) do clearESP(tag) end
             refreshAutoStatusUI(true)
