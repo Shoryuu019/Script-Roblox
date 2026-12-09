@@ -1,37 +1,9 @@
---[[ SysHub - Blair v6.9.38 (Delta-compatible build)
-     Based on v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag
-     Perubahan teknis (fitur TIDAK diubah):
-       1. Batas 200 local di main chunk -> bagian Spirit Box / UV / Stamina dibungkus do...end
-       2. Menunggu game & LocalPlayer siap sebelum jalan
-       3. WindUI di-load dengan pcall + URL cadangan
-       4. ESP folder memakai gethui() bila tersedia
-       5. Hook Ghostsweeper dibungkus pcall
-       6. Filter lebih awal di DescendantAdded (lebih ringan di HP)
-]]
-
-if not game:IsLoaded() then game.Loaded:Wait() end
-repeat task.wait() until game:GetService("Players").LocalPlayer
-
-local WindUI
-do
-    local urls = {
-        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua";
-        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua";
-    }
-    for _, url in ipairs(urls) do
-        local ok, res = pcall(function() return loadstring(game:HttpGet(url))() end)
-        if ok and res then WindUI = res; break end
-    end
-end
-if not WindUI then
-    warn("[SysHub] Gagal memuat WindUI. Cek koneksi internet / pengaturan executor.")
-    return
-end
-
+--[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local Window = WindUI:CreateWindow({
     Title = "SysHub - Blair"; Icon = "rbxassetid://140026247905567";
     Author = "Premium"; Folder = "SysHub";
-    Size = UDim2.fromOffset(580, 420); MinSize = Vector2.new(480, 340);
+    Size = UDim2.fromOffset(640, 540); MinSize = Vector2.new(550, 420);
     Resizable = true; Theme = "Sky";
 })
 pcall(function()
@@ -50,6 +22,34 @@ local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
+
+-- ============================================================
+-- DELTA-SAFE HELPERS
+-- ============================================================
+local _REQUIRE = (function()
+    local key = string.char(114, 101, 113, 117, 105, 114, 101)
+    local ok, fn
+    ok, fn = pcall(function() return _G[key] end)
+    if ok and type(fn) == "function" then return fn end
+    ok, fn = pcall(function() return getfenv(1)[key] end)
+    if ok and type(fn) == "function" then return fn end
+    ok, fn = pcall(function() return getgenv()[key] end)
+    if ok and type(fn) == "function" then return fn end
+    return nil
+end)()
+
+local _OCI_KEY = "OnClient" .. "Invoke"
+
+local function patchModuleMethod(class, methodName, wrapper)
+    if not class or type(class) ~= "table" then return nil end
+    local orig = class[methodName]
+    if not orig then return nil end
+    local newFn = function(...) return wrapper(orig, ...) end
+    local ok = pcall(function() rawset(class, methodName, newFn) end)
+    if not ok then pcall(function() class[methodName] = newFn end) end
+    return orig
+end
+-- ============================================================
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
 local AchievementEvents = ReplicatedStorage:FindFirstChild("AchievementServiceEvents")
@@ -116,7 +116,6 @@ local uvEvidenceFired = false
 local ghostOrbEvidenceFired = false
 local lastHuntNotify = 0
 
--- === VARIABEL GHOSTSWEEPER AUTO-FLAG ===
 local autoFlagBombsEnabled = false
 local ghostSweeperModule = nil
 local ghostSweeperLatestBoard = nil
@@ -442,562 +441,540 @@ if FreezingObjectiveRemote and FreezingObjectiveRemote:IsA("RemoteEvent") then
     end)
 end
 
--- ============================================================
--- UV BLOCK  (dibungkus do...end supaya tidak menghabiskan slot local)
--- ============================================================
-local hookUVLightTool
-do
-    local function fireUVEvidence(reason)
-        if not autoEvidenceDetectActive then return end
-        if uvEvidenceFired then return end
-        uvEvidenceFired = true
-        addDetectedEvidence("Ultraviolet")
-    end
+local function fireUVEvidence(reason)
+    if not autoEvidenceDetectActive then return end
+    if uvEvidenceFired then return end
+    uvEvidenceFired = true
+    addDetectedEvidence("Ultraviolet")
+end
 
-    local UV_STRICT_KW = {"uv_fingerprint", "uv_hand", "uv_foot", "uv_print", "uv_palm", "uv_mark",
-                           "uvfingerprint", "uvhandprint", "uvfootprint", "uvpalmprint"}
-    local function matchesUVName(name)
-        local n = (name or ""):lower()
-        if n == "uv_part" or n == "uvpart" then return false end
-        for _, kw in ipairs(UV_STRICT_KW) do if n:find(kw, 1, true) then return true end end
-        return false
-    end
+local UV_STRICT_KW = {"uv_fingerprint", "uv_hand", "uv_foot", "uv_print", "uv_palm", "uv_mark",
+                       "uvfingerprint", "uvhandprint", "uvfootprint", "uvpalmprint"}
+local function matchesUVName(name)
+    local n = (name or ""):lower()
+    if n == "uv_part" or n == "uvpart" then return false end
+    for _, kw in ipairs(UV_STRICT_KW) do if n:find(kw, 1, true) then return true end end
+    return false
+end
 
-    local function isInsideToolOrCharacter(v)
-        local p = v
-        while p do
-            if p:IsA("Tool") then return true end
-            if p:IsA("Model") and Players:GetPlayerFromCharacter(p) then return true end
-            p = p.Parent
-        end
-        return false
+local function isInsideToolOrCharacter(v)
+    local p = v
+    while p do
+        if p:IsA("Tool") then return true end
+        if p:IsA("Model") and Players:GetPlayerFromCharacter(p) then return true end
+        p = p.Parent
     end
+    return false
+end
 
-    local function instanceVisible(v, depth)
-        depth = depth or 0
-        if not v or depth > 5 then return false end
-        if v:IsA("BasePart") then if v.Transparency < 1 then return true end
-        elseif v:IsA("Decal") or v:IsA("Texture") then if v.Transparency < 1 then return true end
-        elseif v:IsA("SurfaceGui") or v:IsA("BillboardGui") then if v.Enabled then return true end
-        elseif v:IsA("ImageLabel") or v:IsA("ImageButton") then if v.ImageTransparency < 1 and v.Visible then return true end
-        elseif v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox") then if v.TextTransparency < 1 and v.Visible then return true end
-        elseif v:IsA("ParticleEmitter") or v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then if v.Enabled then return true end
-        elseif v:IsA("Beam") or v:IsA("Trail") then if v.Enabled then return true end
-        elseif v:IsA("BoolValue") then if v.Value == true then return true end end
-        for _, d in ipairs(v:GetDescendants()) do if instanceVisible(d, depth + 1) then return true end end
-        return false
-    end
+local function instanceVisible(v, depth)
+    depth = depth or 0
+    if not v or depth > 5 then return false end
+    if v:IsA("BasePart") then if v.Transparency < 1 then return true end
+    elseif v:IsA("Decal") or v:IsA("Texture") then if v.Transparency < 1 then return true end
+    elseif v:IsA("SurfaceGui") or v:IsA("BillboardGui") then if v.Enabled then return true end
+    elseif v:IsA("ImageLabel") or v:IsA("ImageButton") then if v.ImageTransparency < 1 and v.Visible then return true end
+    elseif v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox") then if v.TextTransparency < 1 and v.Visible then return true end
+    elseif v:IsA("ParticleEmitter") or v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then if v.Enabled then return true end
+    elseif v:IsA("Beam") or v:IsA("Trail") then if v.Enabled then return true end
+    elseif v:IsA("BoolValue") then if v.Value == true then return true end end
+    for _, d in ipairs(v:GetDescendants()) do if instanceVisible(d, depth + 1) then return true end end
+    return false
+end
 
-    local function checkUVInContainer(root)
-        if not root or uvEvidenceFired then return end
-        for _, d in ipairs(root:GetDescendants()) do
-            if matchesUVName(d.Name) and not isInsideToolOrCharacter(d) then
-                if instanceVisible(d) then fireUVEvidence("UV"); return end
-            end
+local function checkUVInContainer(root)
+    if not root or uvEvidenceFired then return end
+    for _, d in ipairs(root:GetDescendants()) do
+        if matchesUVName(d.Name) and not isInsideToolOrCharacter(d) then
+            if instanceVisible(d) then fireUVEvidence("UV"); return end
         end
     end
+end
 
-    task.spawn(function()
-        local map = Workspace:WaitForChild("Map", 30)
-        if not map then return end
-        local prints = map:WaitForChild("Prints", 30)
-        if prints then
-            prints.DescendantAdded:Connect(function(d)
-                if not autoEvidenceDetectActive or uvEvidenceFired then return end
-                task.wait(0.05)
-                if matchesUVName(d.Name) and instanceVisible(d) then fireUVEvidence("Map.Prints") end
-            end)
+task.spawn(function()
+    local map = Workspace:WaitForChild("Map", 30)
+    if not map then return end
+    local prints = map:WaitForChild("Prints", 30)
+    if prints then
+        prints.DescendantAdded:Connect(function(d)
+            if not autoEvidenceDetectActive or uvEvidenceFired then return end
+            task.wait(0.05)
+            if matchesUVName(d.Name) and instanceVisible(d) then fireUVEvidence("Map.Prints") end
+        end)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if autoEvidenceDetectActive and not uvEvidenceFired then
+            local map = Workspace:FindFirstChild("Map")
+            local prints = map and map:FindFirstChild("Prints")
+            if prints then checkUVInContainer(prints) end
         end
-    end)
+    end
+end)
 
-    task.spawn(function()
-        while true do
-            task.wait(1)
+task.spawn(function()
+    while true do
+        task.wait(8)
+        if autoEvidenceDetectActive and not uvEvidenceFired then checkUVInContainer(Workspace) end
+    end
+end)
+
+local uvLightToolsHooked = setmetatable({}, {__mode = "k"})
+local function hookUVLightTool(t)
+    if not t or uvLightToolsHooked[t] then return end
+    if not t:IsA("Tool") or t.Name ~= "UV Light" then return end
+    uvLightToolsHooked[t] = true
+    pcall(function()
+        t.Activated:Connect(function()
+            task.wait(0.1)
             if autoEvidenceDetectActive and not uvEvidenceFired then
                 local map = Workspace:FindFirstChild("Map")
                 local prints = map and map:FindFirstChild("Prints")
                 if prints then checkUVInContainer(prints) end
             end
-        end
+        end)
     end)
+end
 
-    task.spawn(function()
-        while true do
-            task.wait(8)
-            if autoEvidenceDetectActive and not uvEvidenceFired then checkUVInContainer(Workspace) end
+task.spawn(function()
+    local function checkContainer(root)
+        if not root then return end
+        for _, v in ipairs(root:GetChildren()) do
+            if v:IsA("Tool") and v.Name == "UV Light" then hookUVLightTool(v) end
         end
-    end)
-
-    local uvLightToolsHooked = setmetatable({}, {__mode = "k"})
-    function hookUVLightTool(t)
-        if not t or uvLightToolsHooked[t] then return end
-        if not t:IsA("Tool") or t.Name ~= "UV Light" then return end
-        uvLightToolsHooked[t] = true
-        pcall(function()
-            t.Activated:Connect(function()
-                task.wait(0.1)
-                if autoEvidenceDetectActive and not uvEvidenceFired then
-                    local map = Workspace:FindFirstChild("Map")
-                    local prints = map and map:FindFirstChild("Prints")
-                    if prints then checkUVInContainer(prints) end
-                end
-            end)
+        root.ChildAdded:Connect(function(v)
+            if v:IsA("Tool") and v.Name == "UV Light" then task.wait(0.1); hookUVLightTool(v) end
         end)
     end
+    local bp = LocalPlayer:WaitForChild("Backpack", 30)
+    checkContainer(bp)
+    if LocalPlayer.Character then checkContainer(LocalPlayer.Character) end
+    LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.5); checkContainer(c) end)
+end)
 
-    task.spawn(function()
-        local function checkContainer(root)
-            if not root then return end
-            for _, v in ipairs(root:GetChildren()) do
-                if v:IsA("Tool") and v.Name == "UV Light" then hookUVLightTool(v) end
-            end
-            root.ChildAdded:Connect(function(v)
-                if v:IsA("Tool") and v.Name == "UV Light" then task.wait(0.1); hookUVLightTool(v) end
-            end)
+if UVPartRemote and UVPartRemote:IsA("RemoteEvent") then
+    UVPartRemote.OnClientEvent:Connect(function(...) if autoEvidenceDetectActive then fireUVEvidence("UVPartInteraction") end end)
+end
+
+local SPIRITBOX_QUESTION_TEXTS_NORM = {["where are you"]=true, ["are you close"]=true, ["are you friendly"]=true}
+local function normalizeForQuestionCheck(s)
+    if type(s) ~= "string" then return nil end
+    local low = s:lower()
+    low = low:gsub("^%s+", ""):gsub("%s+$", "")
+    low = low:gsub("[%?%!%.%,;:]+$", "")
+    low = low:gsub("^[%?%!%.%,;:]+", "")
+    return low:gsub("%s+", " ")
+end
+local function isSpiritBoxQuestionText(txt)
+    local norm = normalizeForQuestionCheck(txt)
+    return norm ~= nil and SPIRITBOX_QUESTION_TEXTS_NORM[norm] == true
+end
+
+local SPIRITBOX_IGNORE = {
+    ["turn"]=true,["toggle"]=true,["on"]=true,["off"]=true,["enable"]=true,["disable"]=true,
+    ["equip"]=true,["unequip"]=true,["ready"]=true,["activate"]=true,["deactivate"]=true,
+    ["question"]=true,["ask"]=true,["open"]=true,["close"]=true,["start"]=true,["stop"]=true,["test"]=true,
+    ["status"]=true,["status: ok"]=true,["ok"]=true,["rec"]=true,["loading"]=true,["error"]=true,
+    ["warning"]=true,["camera"]=true,["connected"]=true,["disconnected"]=true,["online"]=true,["offline"]=true,
+    ["standby"]=true,["ready to record"]=true,
+}
+local SPIRIT_KEYWORDS = {
+    ["death"]=true,["dead"]=true,["die"]=true,["dies"]=true,["dying"]=true,["died"]=true,
+    ["kill"]=true,["kills"]=true,["killing"]=true,["killed"]=true,["murder"]=true,["murdered"]=true,
+    ["run"]=true,["running"]=true,["ran"]=true,["runs"]=true,["hide"]=true,["hiding"]=true,["hides"]=true,
+    ["breath"]=true,["breathe"]=true,["breathing"]=true,["breaths"]=true,
+    ["help me"]=true,["help us"]=true,["save me"]=true,["save us"]=true,
+    ["i see you"]=true,["see you"]=true,["stay away"]=true,["go away"]=true,
+    ["let me out"]=true,["get out"]=true,["i am here"]=true,["im here"]=true,
+    ["i am lost"]=true,["im lost"]=true,["you die"]=true,["i die"]=true,
+    ["will die"]=true,["going to die"]=true,["you will die"]=true,["youre going to die"]=true,
+    ["you killed"]=true,["i killed"]=true,["behind you"]=true,["behind"]=true,
+    ["helpme"]=true,["helpus"]=true,["saveme"]=true,["saveus"]=true,
+    ["iseeyou"]=true,["seeyou"]=true,["stayaway"]=true,["goaway"]=true,["letmeout"]=true,["getout"]=true,
+    ["iamhere"]=true,["imhere"]=true,["iamlost"]=true,["imlost"]=true,["youdie"]=true,["idie"]=true,
+    ["willdie"]=true,["goingtodie"]=true,["youwilldie"]=true,["youregoingtodie"]=true,
+    ["youkilled"]=true,["ikilled"]=true,["behindyou"]=true,
+    ["help"]=true,["save"]=true,["blood"]=true,["bloody"]=true,["afraid"]=true,["scared"]=true,["fear"]=true,
+    ["yes"]=true,["no"]=true,["maybe"]=true,["never"]=true,["always"]=true,
+    ["hello"]=true,["hi"]=true,["hey"]=true,["bye"]=true,["goodbye"]=true,
+    ["leave"]=true,["leaving"]=true,["stay"]=true,["here"]=true,["there"]=true,["near"]=true,["close"]=true,
+    ["old"]=true,["young"]=true,["child"]=true,["baby"]=true,
+    ["male"]=true,["female"]=true,["man"]=true,["woman"]=true,["boy"]=true,["girl"]=true,
+    ["alone"]=true,["cold"]=true,["hot"]=true,["dark"]=true,["light"]=true,
+    ["door"]=true,["window"]=true,["basement"]=true,["attic"]=true,
+    ["kitchen"]=true,["bedroom"]=true,["bathroom"]=true,["garage"]=true,["hall"]=true,
+    ["why"]=true,["what"]=true,["where"]=true,["who"]=true,["how"]=true,
+}
+
+local NOISE_PATH_FRAGMENTS = {"ToolBarGui", "ItemPreview", "ToolViewport", "ZoneBillboard", "SpawnPointBillboard"}
+local NOISE_NAME_EXACT = {"ButtonA", "ButtonB", "ButtonC", "RoomName"}
+local function isNoiseSource(v)
+    local directName = v.Name or ""
+    for _, nm in ipairs(NOISE_NAME_EXACT) do if directName == nm then return true end end
+    local p, depth = v, 0
+    while p and depth < 12 do
+        local n = p.Name or ""
+        for _, frag in ipairs(NOISE_PATH_FRAGMENTS) do if n == frag or n:find(frag, 1, true) then return true end end
+        p = p.Parent; depth = depth + 1
+    end
+    return false
+end
+
+local function extractStrings(v, depth, out)
+    depth = depth or 0; out = out or {}
+    if depth > 4 then return out end
+    local t = type(v)
+    if t == "string" then table.insert(out, v)
+    elseif t == "table" then
+        for k, vv in pairs(v) do
+            extractStrings(vv, depth + 1, out)
+            if type(k) == "string" then extractStrings(k, depth + 1, out) end
         end
-        local bp = LocalPlayer:WaitForChild("Backpack", 30)
-        checkContainer(bp)
-        if LocalPlayer.Character then checkContainer(LocalPlayer.Character) end
-        LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.5); checkContainer(c) end)
-    end)
+    elseif typeof(v) == "Instance" then
+        if v:IsA("StringValue") then table.insert(out, v.Value)
+        elseif v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox") then table.insert(out, v.Text) end
+    end
+    return out
+end
 
-    if UVPartRemote and UVPartRemote:IsA("RemoteEvent") then
-        UVPartRemote.OnClientEvent:Connect(function(...) if autoEvidenceDetectActive then fireUVEvidence("UVPartInteraction") end end)
+local function sanitizeSpiritString(s)
+    if type(s) ~= "string" then return nil end
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    s = s:gsub("^[%p]+", ""):gsub("[%p]+$", "")
+    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if #s < 2 then return nil end
+    return s
+end
+
+local function testSpiritString(s)
+    if type(s) ~= "string" then return false end
+    local cleaned = sanitizeSpiritString(s)
+    if not cleaned then return false end
+    if #cleaned > 60 or cleaned:match("^[%d%.%s%-]+$") then return false end
+    local low = cleaned:lower()
+    if SPIRITBOX_IGNORE[low] then return false end
+    if low:find("[%[%]{}<>@#%$%%%^&%*_=+|\\/]") then return false end
+    if low:find("spiritbox") or low:find("spirit box") then return false end
+    if SPIRIT_KEYWORDS[low] then return true end
+    local nospace = low:gsub("%s+", "")
+    if SPIRIT_KEYWORDS[nospace] then return true end
+    local lettersOnly = low:gsub("[^%a]", "")
+    if #lettersOnly >= 2 and #lettersOnly <= 20 and SPIRIT_KEYWORDS[lettersOnly] then return true end
+    for kw in pairs(SPIRIT_KEYWORDS) do
+        if #kw >= 4 and kw:find(" ", 1, true) and low:find(kw, 1, true) then return true end
+    end
+    return false
+end
+
+local lastSpiritBoxEquippedTime = 0
+local function isSpiritBoxEquippedByAnyone()
+    local char = LocalPlayer.Character
+    if char then
+        for _, v in ipairs(char:GetChildren()) do
+            if v:IsA("Tool") and (v.Name == "Spirit Box" or v.Name == "SpiritBox") then lastSpiritBoxEquippedTime = tick(); return true end
+        end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local c = plr.Character
+            if c then
+                for _, v in ipairs(c:GetChildren()) do
+                    if v:IsA("Tool") and (v.Name == "Spirit Box" or v.Name == "SpiritBox") then lastSpiritBoxEquippedTime = tick(); return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local SPIRITBOX_GRACE_PERIOD = 5
+local function isSpiritBoxActive()
+    if isSpiritBoxEquippedByAnyone() then return true end
+    if lastSpiritBoxEquippedTime > 0 and (tick() - lastSpiritBoxEquippedTime) < SPIRITBOX_GRACE_PERIOD then return true end
+    return false
+end
+
+local SOURCE_HINTS = {"spiritbox", "spirit_box", "spiritboxui",
+    "spiritresponse", "spirit_response", "spiritvoice", "spirit_voice",
+    "ghostresponse", "ghost_response", "ghosttext", "ghost_text",
+    "responsetext", "response_text"}
+
+local function sourceMatches(v)
+    local p, depth = v, 0
+    while p and depth < 6 do
+        local n = (p.Name or ""):lower()
+        for _, kw in ipairs(SOURCE_HINTS) do if n == kw or n:find(kw, 1, true) then return true end end
+        p = p.Parent; depth = depth + 1
+    end
+    return false
+end
+
+local function handleSpiritBoxEvent(sourceName, ...)
+    if not autoEvidenceDetectActive then return end
+    if not isSpiritBoxActive() then return end
+    local args = {...}
+    local allStrings = {}
+    for _, a in ipairs(args) do extractStrings(a, 0, allStrings) end
+    for _, s in ipairs(allStrings) do
+        if isSpiritBoxQuestionText(s) then return end
+        if testSpiritString(s) then addDetectedEvidence("Spirit Box"); return end
     end
 end
 
--- ============================================================
--- SPIRIT BOX BLOCK  (dibungkus do...end)
--- ============================================================
-local isSpiritBoxTool, hookSpiritBoxTool, resetSpiritState
-do
-    local SPIRITBOX_QUESTION_TEXTS_NORM = {["where are you"]=true, ["are you close"]=true, ["are you friendly"]=true}
-    local function normalizeForQuestionCheck(s)
-        if type(s) ~= "string" then return nil end
-        local low = s:lower()
-        low = low:gsub("^%s+", ""):gsub("%s+$", "")
-        low = low:gsub("[%?%!%.%,;:]+$", "")
-        low = low:gsub("^[%?%!%.%,;:]+", "")
-        return low:gsub("%s+", " ")
-    end
-    local function isSpiritBoxQuestionText(txt)
-        local norm = normalizeForQuestionCheck(txt)
-        return norm ~= nil and SPIRITBOX_QUESTION_TEXTS_NORM[norm] == true
-    end
+local hookedSpiritSounds = setmetatable({}, {__mode = "k"})
+local SPIRIT_RESPONSE_WHITELIST = {
+    "ghosttalk", "ghost_talk", "ghost talk", "ghostvoice", "ghost_voice", "ghost voice",
+    "ghostresponse", "ghost_response", "ghost response", "spiritvoice", "spirit_voice", "spirit voice",
+    "spiritresponse", "spirit_response", "spirit response", "spiritanswer", "spirit_answer", "spirit answer",
+}
+local function isGhostResponseSound(s)
+    if not s or not s:IsA("Sound") then return false end
+    local n = (s.Name or ""):lower()
+    for _, hint in ipairs(SPIRIT_RESPONSE_WHITELIST) do if n:find(hint, 1, true) then return true end end
+    return false
+end
 
-    local SPIRITBOX_IGNORE = {
-        ["turn"]=true,["toggle"]=true,["on"]=true,["off"]=true,["enable"]=true,["disable"]=true,
-        ["equip"]=true,["unequip"]=true,["ready"]=true,["activate"]=true,["deactivate"]=true,
-        ["question"]=true,["ask"]=true,["open"]=true,["close"]=true,["start"]=true,["stop"]=true,["test"]=true,
-        ["status"]=true,["status: ok"]=true,["ok"]=true,["rec"]=true,["loading"]=true,["error"]=true,
-        ["warning"]=true,["camera"]=true,["connected"]=true,["disconnected"]=true,["online"]=true,["offline"]=true,
-        ["standby"]=true,["ready to record"]=true,
-    }
-    local SPIRIT_KEYWORDS = {
-        ["death"]=true,["dead"]=true,["die"]=true,["dies"]=true,["dying"]=true,["died"]=true,
-        ["kill"]=true,["kills"]=true,["killing"]=true,["killed"]=true,["murder"]=true,["murdered"]=true,
-        ["run"]=true,["running"]=true,["ran"]=true,["runs"]=true,["hide"]=true,["hiding"]=true,["hides"]=true,
-        ["breath"]=true,["breathe"]=true,["breathing"]=true,["breaths"]=true,
-        ["help me"]=true,["help us"]=true,["save me"]=true,["save us"]=true,
-        ["i see you"]=true,["see you"]=true,["stay away"]=true,["go away"]=true,
-        ["let me out"]=true,["get out"]=true,["i am here"]=true,["im here"]=true,
-        ["i am lost"]=true,["im lost"]=true,["you die"]=true,["i die"]=true,
-        ["will die"]=true,["going to die"]=true,["you will die"]=true,["youre going to die"]=true,
-        ["you killed"]=true,["i killed"]=true,["behind you"]=true,["behind"]=true,
-        ["helpme"]=true,["helpus"]=true,["saveme"]=true,["saveus"]=true,
-        ["iseeyou"]=true,["seeyou"]=true,["stayaway"]=true,["goaway"]=true,["letmeout"]=true,["getout"]=true,
-        ["iamhere"]=true,["imhere"]=true,["iamlost"]=true,["imlost"]=true,["youdie"]=true,["idie"]=true,
-        ["willdie"]=true,["goingtodie"]=true,["youwilldie"]=true,["youregoingtodie"]=true,
-        ["youkilled"]=true,["ikilled"]=true,["behindyou"]=true,
-        ["help"]=true,["save"]=true,["blood"]=true,["bloody"]=true,["afraid"]=true,["scared"]=true,["fear"]=true,
-        ["yes"]=true,["no"]=true,["maybe"]=true,["never"]=true,["always"]=true,
-        ["hello"]=true,["hi"]=true,["hey"]=true,["bye"]=true,["goodbye"]=true,
-        ["leave"]=true,["leaving"]=true,["stay"]=true,["here"]=true,["there"]=true,["near"]=true,["close"]=true,
-        ["old"]=true,["young"]=true,["child"]=true,["baby"]=true,
-        ["male"]=true,["female"]=true,["man"]=true,["woman"]=true,["boy"]=true,["girl"]=true,
-        ["alone"]=true,["cold"]=true,["hot"]=true,["dark"]=true,["light"]=true,
-        ["door"]=true,["window"]=true,["basement"]=true,["attic"]=true,
-        ["kitchen"]=true,["bedroom"]=true,["bathroom"]=true,["garage"]=true,["hall"]=true,
-        ["why"]=true,["what"]=true,["where"]=true,["who"]=true,["how"]=true,
-    }
+local SPIRIT_TOOL_SFX_EXCLUDE = {"interactsfx","interact_sfx","interact","static","click","press","tap",
+    "turnon","turn_on","turnoff","turn_off","turn on","turn off","activate","deactivate","equip","unequip",
+    "toggle","switch","power","startup","shutdown","beep","close","near","far","nexttoyou","rightbyou","behindyou","on","off"}
+local function isExcludedToolSFX(name)
+    if type(name) ~= "string" or #name == 0 then return false end
+    local n = name:lower()
+    for _, ex in ipairs(SPIRIT_TOOL_SFX_EXCLUDE) do if n == ex then return true end end
+    return false
+end
 
-    local NOISE_PATH_FRAGMENTS = {"ToolBarGui", "ItemPreview", "ToolViewport", "ZoneBillboard", "SpawnPointBillboard"}
-    local NOISE_NAME_EXACT = {"ButtonA", "ButtonB", "ButtonC", "RoomName"}
-    local function isNoiseSource(v)
-        local directName = v.Name or ""
-        for _, nm in ipairs(NOISE_NAME_EXACT) do if directName == nm then return true end end
-        local p, depth = v, 0
-        while p and depth < 12 do
-            local n = p.Name or ""
-            for _, frag in ipairs(NOISE_PATH_FRAGMENTS) do if n == frag or n:find(frag, 1, true) then return true end end
-            p = p.Parent; depth = depth + 1
+local function fireSpiritBoxFromSound(s)
+    if not autoEvidenceDetectActive then return end
+    if not isSpiritBoxActive() then return end
+    if not isGhostResponseSound(s) then return end
+    if isExcludedToolSFX(s.Name) then return end
+    addDetectedEvidence("Spirit Box")
+end
+
+local function hookSpiritSound(s)
+    if not s or not s:IsA("Sound") or hookedSpiritSounds[s] then return end
+    hookedSpiritSounds[s] = true
+    pcall(function() s:GetPropertyChangedSignal("Playing"):Connect(function() if s.Playing then fireSpiritBoxFromSound(s) end end) end)
+    pcall(function() s.Played:Connect(function() fireSpiritBoxFromSound(s) end) end)
+end
+
+local function scanSpiritSounds(root)
+    if not root then return end
+    for _, d in ipairs(root:GetDescendants()) do if d:IsA("Sound") then hookSpiritSound(d) end end
+    root.DescendantAdded:Connect(function(d) if d:IsA("Sound") then hookSpiritSound(d) end end)
+end
+
+task.spawn(function()
+    local map = Workspace:WaitForChild("Map", 30)
+    if not map then return end
+    local items = map:FindFirstChild("Items")
+    if items then
+        local sb = items:FindFirstChild("Spirit Box") or items:FindFirstChild("SpiritBox")
+        if sb then scanSpiritSounds(sb) end
+    end
+end)
+
+local function scanPlayerForSpiritBox(plr)
+    if not plr then return end
+    local function scanChar(ch)
+        if not ch then return end
+        for _, t in ipairs(ch:GetChildren()) do
+            if t:IsA("Tool") and (t.Name == "Spirit Box" or t.Name == "SpiritBox") then scanSpiritSounds(t) end
         end
-        return false
+        ch.ChildAdded:Connect(function(t)
+            task.wait(0.1)
+            if t:IsA("Tool") and (t.Name == "Spirit Box" or t.Name == "SpiritBox") then scanSpiritSounds(t) end
+        end)
     end
+    if plr.Character then scanChar(plr.Character) end
+    plr.CharacterAdded:Connect(function(ch) task.wait(1); scanChar(ch) end)
+end
 
-    local function extractStrings(v, depth, out)
-        depth = depth or 0; out = out or {}
-        if depth > 4 then return out end
-        local t = type(v)
-        if t == "string" then table.insert(out, v)
-        elseif t == "table" then
-            for k, vv in pairs(v) do
-                extractStrings(vv, depth + 1, out)
-                if type(k) == "string" then extractStrings(k, depth + 1, out) end
-            end
-        elseif typeof(v) == "Instance" then
-            if v:IsA("StringValue") then table.insert(out, v.Value)
-            elseif v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox") then table.insert(out, v.Text) end
-        end
-        return out
-    end
+for _, plr in ipairs(Players:GetPlayers()) do scanPlayerForSpiritBox(plr) end
+Players.PlayerAdded:Connect(scanPlayerForSpiritBox)
 
-    local function sanitizeSpiritString(s)
-        if type(s) ~= "string" then return nil end
-        s = s:gsub("^%s+", ""):gsub("%s+$", "")
-        s = s:gsub("^[%p]+", ""):gsub("[%p]+$", "")
-        s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-        if #s < 2 then return nil end
-        return s
-    end
-
-    local function testSpiritString(s)
-        if type(s) ~= "string" then return false end
-        local cleaned = sanitizeSpiritString(s)
-        if not cleaned then return false end
-        if #cleaned > 60 or cleaned:match("^[%d%.%s%-]+$") then return false end
-        local low = cleaned:lower()
-        if SPIRITBOX_IGNORE[low] then return false end
-        if low:find("[%[%]{}<>@#%$%%%^&%*_=+|\\/]") then return false end
-        if low:find("spiritbox") or low:find("spirit box") then return false end
-        if SPIRIT_KEYWORDS[low] then return true end
-        local nospace = low:gsub("%s+", "")
-        if SPIRIT_KEYWORDS[nospace] then return true end
-        local lettersOnly = low:gsub("[^%a]", "")
-        if #lettersOnly >= 2 and #lettersOnly <= 20 and SPIRIT_KEYWORDS[lettersOnly] then return true end
-        for kw in pairs(SPIRIT_KEYWORDS) do
-            if #kw >= 4 and kw:find(" ", 1, true) and low:find(kw, 1, true) then return true end
-        end
-        return false
-    end
-
-    local lastSpiritBoxEquippedTime = 0
-    local function isSpiritBoxEquippedByAnyone()
-        local char = LocalPlayer.Character
-        if char then
-            for _, v in ipairs(char:GetChildren()) do
-                if v:IsA("Tool") and (v.Name == "Spirit Box" or v.Name == "SpiritBox") then lastSpiritBoxEquippedTime = tick(); return true end
-            end
-        end
+task.spawn(function()
+    while true do
+        task.wait(3)
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                local c = plr.Character
-                if c then
-                    for _, v in ipairs(c:GetChildren()) do
-                        if v:IsA("Tool") and (v.Name == "Spirit Box" or v.Name == "SpiritBox") then lastSpiritBoxEquippedTime = tick(); return true end
-                    end
-                end
-            end
-        end
-        return false
-    end
-
-    local SPIRITBOX_GRACE_PERIOD = 5
-    local function isSpiritBoxActive()
-        if isSpiritBoxEquippedByAnyone() then return true end
-        if lastSpiritBoxEquippedTime > 0 and (tick() - lastSpiritBoxEquippedTime) < SPIRITBOX_GRACE_PERIOD then return true end
-        return false
-    end
-
-    local SOURCE_HINTS = {"spiritbox", "spirit_box", "spiritboxui",
-        "spiritresponse", "spirit_response", "spiritvoice", "spirit_voice",
-        "ghostresponse", "ghost_response", "ghosttext", "ghost_text",
-        "responsetext", "response_text"}
-
-    local function sourceMatches(v)
-        local p, depth = v, 0
-        while p and depth < 6 do
-            local n = (p.Name or ""):lower()
-            for _, kw in ipairs(SOURCE_HINTS) do if n == kw or n:find(kw, 1, true) then return true end end
-            p = p.Parent; depth = depth + 1
-        end
-        return false
-    end
-
-    local function handleSpiritBoxEvent(sourceName, ...)
-        if not autoEvidenceDetectActive then return end
-        if not isSpiritBoxActive() then return end
-        local args = {...}
-        local allStrings = {}
-        for _, a in ipairs(args) do extractStrings(a, 0, allStrings) end
-        for _, s in ipairs(allStrings) do
-            if isSpiritBoxQuestionText(s) then return end
-            if testSpiritString(s) then addDetectedEvidence("Spirit Box"); return end
-        end
-    end
-
-    local hookedSpiritSounds = setmetatable({}, {__mode = "k"})
-    local SPIRIT_RESPONSE_WHITELIST = {
-        "ghosttalk", "ghost_talk", "ghost talk", "ghostvoice", "ghost_voice", "ghost voice",
-        "ghostresponse", "ghost_response", "ghost response", "spiritvoice", "spirit_voice", "spirit voice",
-        "spiritresponse", "spirit_response", "spirit response", "spiritanswer", "spirit_answer", "spirit answer",
-    }
-    local function isGhostResponseSound(s)
-        if not s or not s:IsA("Sound") then return false end
-        local n = (s.Name or ""):lower()
-        for _, hint in ipairs(SPIRIT_RESPONSE_WHITELIST) do if n:find(hint, 1, true) then return true end end
-        return false
-    end
-
-    local SPIRIT_TOOL_SFX_EXCLUDE = {"interactsfx","interact_sfx","interact","static","click","press","tap",
-        "turnon","turn_on","turnoff","turn_off","turn on","turn off","activate","deactivate","equip","unequip",
-        "toggle","switch","power","startup","shutdown","beep","close","near","far","nexttoyou","rightbyou","behindyou","on","off"}
-    local function isExcludedToolSFX(name)
-        if type(name) ~= "string" or #name == 0 then return false end
-        local n = name:lower()
-        for _, ex in ipairs(SPIRIT_TOOL_SFX_EXCLUDE) do if n == ex then return true end end
-        return false
-    end
-
-    local function fireSpiritBoxFromSound(s)
-        if not autoEvidenceDetectActive then return end
-        if not isSpiritBoxActive() then return end
-        if not isGhostResponseSound(s) then return end
-        if isExcludedToolSFX(s.Name) then return end
-        addDetectedEvidence("Spirit Box")
-    end
-
-    local function hookSpiritSound(s)
-        if not s or not s:IsA("Sound") or hookedSpiritSounds[s] then return end
-        hookedSpiritSounds[s] = true
-        pcall(function() s:GetPropertyChangedSignal("Playing"):Connect(function() if s.Playing then fireSpiritBoxFromSound(s) end end) end)
-        pcall(function() s.Played:Connect(function() fireSpiritBoxFromSound(s) end) end)
-    end
-
-    local function scanSpiritSounds(root)
-        if not root then return end
-        for _, d in ipairs(root:GetDescendants()) do if d:IsA("Sound") then hookSpiritSound(d) end end
-        root.DescendantAdded:Connect(function(d) if d:IsA("Sound") then hookSpiritSound(d) end end)
-    end
-
-    task.spawn(function()
-        local map = Workspace:WaitForChild("Map", 30)
-        if not map then return end
-        local items = map:FindFirstChild("Items")
-        if items then
-            local sb = items:FindFirstChild("Spirit Box") or items:FindFirstChild("SpiritBox")
-            if sb then scanSpiritSounds(sb) end
-        end
-    end)
-
-    local function scanPlayerForSpiritBox(plr)
-        if not plr then return end
-        local function scanChar(ch)
-            if not ch then return end
-            for _, t in ipairs(ch:GetChildren()) do
-                if t:IsA("Tool") and (t.Name == "Spirit Box" or t.Name == "SpiritBox") then scanSpiritSounds(t) end
-            end
-            ch.ChildAdded:Connect(function(t)
-                task.wait(0.1)
-                if t:IsA("Tool") and (t.Name == "Spirit Box" or t.Name == "SpiritBox") then scanSpiritSounds(t) end
-            end)
-        end
-        if plr.Character then scanChar(plr.Character) end
-        plr.CharacterAdded:Connect(function(ch) task.wait(1); scanChar(ch) end)
-    end
-
-    for _, plr in ipairs(Players:GetPlayers()) do scanPlayerForSpiritBox(plr) end
-    Players.PlayerAdded:Connect(scanPlayerForSpiritBox)
-
-    task.spawn(function()
-        while true do
-            task.wait(3)
-            for _, plr in ipairs(Players:GetPlayers()) do
-                local bp = plr:FindFirstChild("Backpack")
-                if bp then
-                    for _, t in ipairs(bp:GetChildren()) do
-                        if t:IsA("Tool") and (t.Name == "Spirit Box" or t.Name == "SpiritBox") then
-                            if not hookedSpiritSounds[t] then
-                                for _, d in ipairs(t:GetDescendants()) do if d:IsA("Sound") then hookSpiritSound(d) end end
-                                hookedSpiritSounds[t] = true
-                            end
+            local bp = plr:FindFirstChild("Backpack")
+            if bp then
+                for _, t in ipairs(bp:GetChildren()) do
+                    if t:IsA("Tool") and (t.Name == "Spirit Box" or t.Name == "SpiritBox") then
+                        if not hookedSpiritSounds[t] then
+                            for _, d in ipairs(t:GetDescendants()) do if d:IsA("Sound") then hookSpiritSound(d) end end
+                            hookedSpiritSounds[t] = true
                         end
                     end
                 end
             end
         end
-    end)
-
-    local hookedButtons = setmetatable({}, {__mode = "k"})
-    local function hookSpiritBoxButton(btn)
-        if not btn or hookedButtons[btn] then return end
-        if not btn:IsA("TextButton") and not btn:IsA("ImageButton") then return end
-        hookedButtons[btn] = true
     end
+end)
 
-    task.spawn(function()
-        local map = Workspace:WaitForChild("Map", 30)
-        if not map then return end
-        local items = map:FindFirstChild("Items")
-        if items then
-            local sb = items:FindFirstChild("Spirit Box") or items:FindFirstChild("SpiritBox")
-            if sb then
-                for _, d in ipairs(sb:GetDescendants()) do
-                    if d:IsA("TextButton") or d:IsA("ImageButton") then hookSpiritBoxButton(d) end
-                end
-                sb.DescendantAdded:Connect(function(d)
-                    task.wait(0.05)
-                    if d:IsA("TextButton") or d:IsA("ImageButton") then hookSpiritBoxButton(d) end
-                end)
+local hookedButtons = setmetatable({}, {__mode = "k"})
+local function hookSpiritBoxButton(btn)
+    if not btn or hookedButtons[btn] then return end
+    if not btn:IsA("TextButton") and not btn:IsA("ImageButton") then return end
+    hookedButtons[btn] = true
+end
+
+task.spawn(function()
+    local map = Workspace:WaitForChild("Map", 30)
+    if not map then return end
+    local items = map:FindFirstChild("Items")
+    if items then
+        local sb = items:FindFirstChild("Spirit Box") or items:FindFirstChild("SpiritBox")
+        if sb then
+            for _, d in ipairs(sb:GetDescendants()) do
+                if d:IsA("TextButton") or d:IsA("ImageButton") then hookSpiritBoxButton(d) end
             end
-        end
-    end)
-
-    task.spawn(function()
-        local board = Workspace:WaitForChild("Spirit Board", 20)
-        if not board then return end
-        local uiQuestion = board:FindFirstChild("UIQuestion")
-        if uiQuestion and uiQuestion:IsA("RemoteEvent") and not hookedRemotes[uiQuestion] then
-            hookedRemotes[uiQuestion] = true
-            uiQuestion.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("SpiritBoard:UIQuestion", ...) end)
-        end
-        local activated = board:FindFirstChild("ActivatedStateChanged")
-        if activated and activated:IsA("RemoteEvent") and not hookedRemotes[activated] then
-            hookedRemotes[activated] = true
-            activated.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("SpiritBoard:ActivatedStateChanged", ...) end)
-        end
-    end)
-
-    local watchedFloatingTexts = setmetatable({}, {__mode = "k"})
-    local function isFloatingText3D(v)
-        local p = v; local hasGui = false
-        while p do
-            if p:IsA("PlayerGui") then return false end
-            if p:IsA("BillboardGui") or p:IsA("SurfaceGui") then hasGui = true end
-            if p == Workspace then return hasGui end
-            p = p.Parent
-        end
-        return false
-    end
-
-    local function watchFloatingText(v)
-        if not v or watchedFloatingTexts[v] then return end
-        if not v:IsA("TextLabel") and not v:IsA("TextButton") and not v:IsA("TextBox") then return end
-        watchedFloatingTexts[v] = true
-        local function checkText(txt)
-            if type(txt) ~= "string" or #txt == 0 then return end
-            if isNoiseSource(v) or isSpiritBoxQuestionText(txt) then return end
-            local cleaned = sanitizeSpiritString(txt)
-            if not cleaned or not testSpiritString(cleaned) then return end
-            if isFloatingText3D(v) or sourceMatches(v) then handleSpiritBoxEvent("Text:" .. v.Name, txt) end
-        end
-        if v.Text and #v.Text > 0 then pcall(checkText, v.Text) end
-        task.spawn(function() task.wait(0.4); if v.Parent and v.Text and #v.Text > 0 then pcall(checkText, v.Text) end end)
-        pcall(function() v:GetPropertyChangedSignal("Text"):Connect(function() checkText(v.Text) end) end)
-    end
-
-    local scannedRoots = setmetatable({}, {__mode = "k"})
-    local function scanAllTexts(root)
-        if not root then return end
-        for _, v in ipairs(root:GetDescendants()) do
-            if v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox") then watchFloatingText(v) end
-        end
-        if not scannedRoots[root] then
-            scannedRoots[root] = true
-            pcall(function()
-                root.DescendantAdded:Connect(function(d)
-                    -- filter dulu baru wait (hemat thread di HP)
-                    if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
-                        task.wait(0.1)
-                        watchFloatingText(d)
-                    end
-                end)
+            sb.DescendantAdded:Connect(function(d)
+                task.wait(0.05)
+                if d:IsA("TextButton") or d:IsA("ImageButton") then hookSpiritBoxButton(d) end
             end)
         end
     end
+end)
 
-    task.spawn(function()
-        scanAllTexts(Workspace)
-        local pg = LocalPlayer:WaitForChild("PlayerGui", 15)
-        if pg then scanAllTexts(pg) end
-    end)
-
-    if TypewriteRemote and TypewriteRemote:IsA("RemoteEvent") and not hookedRemotes[TypewriteRemote] then
-        hookedRemotes[TypewriteRemote] = true
-        TypewriteRemote.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("Typewrite", ...) end)
+task.spawn(function()
+    local board = Workspace:WaitForChild("Spirit Board", 20)
+    if not board then return end
+    local uiQuestion = board:FindFirstChild("UIQuestion")
+    if uiQuestion and uiQuestion:IsA("RemoteEvent") and not hookedRemotes[uiQuestion] then
+        hookedRemotes[uiQuestion] = true
+        uiQuestion.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("SpiritBoard:UIQuestion", ...) end)
     end
-    if PrintOnClientRemote and PrintOnClientRemote:IsA("RemoteEvent") and not hookedRemotes[PrintOnClientRemote] then
-        hookedRemotes[PrintOnClientRemote] = true
-        PrintOnClientRemote.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("PrintOnClient", ...) end)
+    local activated = board:FindFirstChild("ActivatedStateChanged")
+    if activated and activated:IsA("RemoteEvent") and not hookedRemotes[activated] then
+        hookedRemotes[activated] = true
+        activated.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("SpiritBoard:ActivatedStateChanged", ...) end)
     end
-    if PrintStringOnClientRemote and PrintStringOnClientRemote:IsA("RemoteEvent") and not hookedRemotes[PrintStringOnClientRemote] then
-        hookedRemotes[PrintStringOnClientRemote] = true
-        PrintStringOnClientRemote.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("PrintStringOnClient", ...) end)
+end)
+
+local watchedFloatingTexts = setmetatable({}, {__mode = "k"})
+local function isFloatingText3D(v)
+    local p = v; local hasGui = false
+    while p do
+        if p:IsA("PlayerGui") then return false end
+        if p:IsA("BillboardGui") or p:IsA("SurfaceGui") then hasGui = true end
+        if p == Workspace then return hasGui end
+        p = p.Parent
     end
+    return false
+end
 
-    task.spawn(function()
-        if not Remotes then return end
-        local HINT_NAMES = {"ghostresponse","spiritresponse","spirittext","ghosttext","responsetext","spiritvoice"}
-        local function tryHook(r)
-            if not r or not r:IsA("RemoteEvent") or hookedRemotes[r] then return end
-            local n = r.Name:lower()
-            for _, hint in ipairs(HINT_NAMES) do
-                if n == hint then
-                    hookedRemotes[r] = true
-                    r.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("Remote:" .. r.Name, ...) end)
-                    return
-                end
-            end
-        end
-        for _, r in ipairs(Remotes:GetChildren()) do tryHook(r) end
-        Remotes.ChildAdded:Connect(function(r) task.wait(0.05); tryHook(r) end)
-    end)
-
-    function isSpiritBoxTool(t)
-        if not t or not t:IsA("Tool") then return false end
-        local n = t.Name:lower()
-        return n == "spirit box" or n == "spiritbox"
+local function watchFloatingText(v)
+    if not v or watchedFloatingTexts[v] then return end
+    if not v:IsA("TextLabel") and not v:IsA("TextButton") and not v:IsA("TextBox") then return end
+    watchedFloatingTexts[v] = true
+    local function checkText(txt)
+        if type(txt) ~= "string" or #txt == 0 then return end
+        if isNoiseSource(v) or isSpiritBoxQuestionText(txt) then return end
+        local cleaned = sanitizeSpiritString(txt)
+        if not cleaned or not testSpiritString(cleaned) then return end
+        if isFloatingText3D(v) or sourceMatches(v) then handleSpiritBoxEvent("Text:" .. v.Name, txt) end
     end
+    if v.Text and #v.Text > 0 then pcall(checkText, v.Text) end
+    task.spawn(function() task.wait(0.4); if v.Parent and v.Text and #v.Text > 0 then pcall(checkText, v.Text) end end)
+    pcall(function() v:GetPropertyChangedSignal("Text"):Connect(function() checkText(v.Text) end) end)
+end
 
-    function hookSpiritBoxTool(t)
-        if not t or hookedTools[t] then return end
-        hookedTools[t] = true
-        for _, v in ipairs(t:GetDescendants()) do
-            if v:IsA("RemoteEvent") then
-                if not hookedRemotes[v] then
-                    hookedRemotes[v] = true
-                    v.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("Tool:" .. v.Name, ...) end)
-                end
-            elseif v:IsA("Sound") then
-                hookSpiritSound(v)
-            end
-        end
+local scannedRoots = setmetatable({}, {__mode = "k"})
+local function scanAllTexts(root)
+    if not root then return end
+    for _, v in ipairs(root:GetDescendants()) do
+        if v:IsA("TextLabel") or v:IsA("TextButton") or v:IsA("TextBox") then watchFloatingText(v) end
     end
-
-    task.spawn(function()
-        while true do
-            task.wait(2)
-            local map = Workspace:FindFirstChild("Map")
-            if map then
-                local items = map:FindFirstChild("Items")
-                if items then for _, v in ipairs(items:GetDescendants()) do if isSpiritBoxTool(v) then hookSpiritBoxTool(v) end end end
-            end
-            for _, plr in ipairs(Players:GetPlayers()) do
-                local bp = plr:FindFirstChild("Backpack")
-                if bp then for _, v in ipairs(bp:GetChildren()) do if isSpiritBoxTool(v) then hookSpiritBoxTool(v) end end end
-                local ch = plr.Character
-                if ch then for _, v in ipairs(ch:GetChildren()) do if isSpiritBoxTool(v) then hookSpiritBoxTool(v) end end end
-            end
-        end
-    end)
-
-    -- dipanggil saat map berganti (menggantikan reset variabel lokal di blok ini)
-    function resetSpiritState()
-        hookedSpiritSounds = setmetatable({}, {__mode = "k"})
-        hookedButtons = setmetatable({}, {__mode = "k"})
-        lastSpiritBoxEquippedTime = 0
+    if not scannedRoots[root] then
+        scannedRoots[root] = true
+        pcall(function()
+            root.DescendantAdded:Connect(function(d)
+                task.wait(0.1)
+                if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then watchFloatingText(d) end
+            end)
+        end)
     end
 end
+
+task.spawn(function()
+    scanAllTexts(Workspace)
+    local pg = LocalPlayer:WaitForChild("PlayerGui", 15)
+    if pg then scanAllTexts(pg) end
+end)
+
+if TypewriteRemote and TypewriteRemote:IsA("RemoteEvent") and not hookedRemotes[TypewriteRemote] then
+    hookedRemotes[TypewriteRemote] = true
+    TypewriteRemote.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("Typewrite", ...) end)
+end
+if PrintOnClientRemote and PrintOnClientRemote:IsA("RemoteEvent") and not hookedRemotes[PrintOnClientRemote] then
+    hookedRemotes[PrintOnClientRemote] = true
+    PrintOnClientRemote.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("PrintOnClient", ...) end)
+end
+if PrintStringOnClientRemote and PrintStringOnClientRemote:IsA("RemoteEvent") and not hookedRemotes[PrintStringOnClientRemote] then
+    hookedRemotes[PrintStringOnClientRemote] = true
+    PrintStringOnClientRemote.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("PrintStringOnClient", ...) end)
+end
+
+task.spawn(function()
+    if not Remotes then return end
+    local HINT_NAMES = {"ghostresponse","spiritresponse","spirittext","ghosttext","responsetext","spiritvoice"}
+    local function tryHook(r)
+        if not r or not r:IsA("RemoteEvent") or hookedRemotes[r] then return end
+        local n = r.Name:lower()
+        for _, hint in ipairs(HINT_NAMES) do
+            if n == hint then
+                hookedRemotes[r] = true
+                r.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("Remote:" .. r.Name, ...) end)
+                return
+            end
+        end
+    end
+    for _, r in ipairs(Remotes:GetChildren()) do tryHook(r) end
+    Remotes.ChildAdded:Connect(function(r) task.wait(0.05); tryHook(r) end)
+end)
+
+local function isSpiritBoxTool(t)
+    if not t or not t:IsA("Tool") then return false end
+    local n = t.Name:lower()
+    return n == "spirit box" or n == "spiritbox"
+end
+
+local function hookSpiritBoxTool(t)
+    if not t or hookedTools[t] then return end
+    hookedTools[t] = true
+    for _, v in ipairs(t:GetDescendants()) do
+        if v:IsA("RemoteEvent") then
+            if not hookedRemotes[v] then
+                hookedRemotes[v] = true
+                v.OnClientEvent:Connect(function(...) handleSpiritBoxEvent("Tool:" .. v.Name, ...) end)
+            end
+        elseif v:IsA("Sound") then
+            hookSpiritSound(v)
+        end
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(2)
+        local map = Workspace:FindFirstChild("Map")
+        if map then
+            local items = map:FindFirstChild("Items")
+            if items then for _, v in ipairs(items:GetDescendants()) do if isSpiritBoxTool(v) then hookSpiritBoxTool(v) end end end
+        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local bp = plr:FindFirstChild("Backpack")
+            if bp then for _, v in ipairs(bp:GetChildren()) do if isSpiritBoxTool(v) then hookSpiritBoxTool(v) end end end
+            local ch = plr.Character
+            if ch then for _, v in ipairs(ch:GetChildren()) do if isSpiritBoxTool(v) then hookSpiritBoxTool(v) end end end
+        end
+    end
+end)
 
 local function hookBoolValue(bv, evidence)
     if not bv or not bv:IsA("BoolValue") or hookedValueObjects[bv] then return end
@@ -1195,287 +1172,276 @@ local function disablePromptWatcher()
 end
 
 -- ============================================================
--- INFINITE STAMINA + SPRINT BOOST v6.2  (dibungkus do...end)
+-- INFINITE STAMINA + SPRINT BOOST v6.2
 -- ============================================================
-local scanStaminaAll, forceStamina, findMobileSprintButton, isSprintInput, resetStaminaState
-do
-    local StaminaNumberValues, StaminaAttrTargets = {}, {}
-    local LastStaminaScan = 0
-    local LastForceStamina = 0
-    local LastRemoteRetry = 0
-    local ASK_STAMINA_MAX = 100
-    local StaminaRemotes = {Drain = nil, ChangeDuration = nil, Ask = nil, SprintState = nil}
+local StaminaNumberValues, StaminaAttrTargets = {}, {}
+local LastStaminaScan = 0
+local LastForceStamina = 0
+local LastRemoteRetry = 0
+local ASK_STAMINA_MAX = 100
+local StaminaRemotes = {Drain = nil, ChangeDuration = nil, Ask = nil, SprintState = nil}
 
-    function forceStamina()
-        for nv, maxVal in pairs(StaminaNumberValues) do
-            if nv.Parent then
-                local cur = nv.Value
-                if cur > maxVal then StaminaNumberValues[nv] = cur
-                elseif cur < maxVal then nv.Value = maxVal end
-            end
-        end
-        for _, t in ipairs(StaminaAttrTargets) do
-            local cur = t.inst:GetAttribute(t.name)
-            if type(cur) == "number" then
-                if cur > t.max then t.max = cur
-                elseif cur < t.max then pcall(function() t.inst:SetAttribute(t.name, t.max) end) end
-            end
+local function forceStamina()
+    for nv, maxVal in pairs(StaminaNumberValues) do
+        if nv.Parent then
+            local cur = nv.Value
+            if cur > maxVal then StaminaNumberValues[nv] = cur
+            elseif cur < maxVal then nv.Value = maxVal end
         end
     end
-
-    local function isStaminaName(name)
-        local n = (name or ""):lower()
-        return n:find("stam") or n:find("sprint") or n:find("energybar")
-            or n:find("energy_bar") or n:find("exhaust") or n:find("endurance") or n:find("fatigue")
-    end
-
-    local function resolveStaminaRemotes()
-        StaminaRemotes.Drain = nil; StaminaRemotes.ChangeDuration = nil; StaminaRemotes.Ask = nil; StaminaRemotes.SprintState = nil
-        local function try(container)
-            if not container then return end
-            for _, c in ipairs(container:GetChildren()) do
-                local n = c.Name
-                if n == "DrainSprintStamina" and c:IsA("RemoteEvent") then StaminaRemotes.Drain = c
-                elseif n == "ChangeStaminaDuration" and c:IsA("RemoteEvent") then StaminaRemotes.ChangeDuration = c
-                elseif n == "AskClientStamina" and c:IsA("RemoteFunction") then StaminaRemotes.Ask = c
-                elseif n == "SprintState" and c:IsA("RemoteEvent") then StaminaRemotes.SprintState = c end
-            end
+    for _, t in ipairs(StaminaAttrTargets) do
+        local cur = t.inst:GetAttribute(t.name)
+        if type(cur) == "number" then
+            if cur > t.max then t.max = cur
+            elseif cur < t.max then pcall(function() t.inst:SetAttribute(t.name, t.max) end) end
         end
-        local rs = ReplicatedStorage
-        try(rs); try(rs:FindFirstChild("Remotes")); try(rs:FindFirstChild("Bindables"))
-        try(rs:FindFirstChild("SharedRemotes")); try(rs:FindFirstChild("StaminaRemotes"))
-        if not (StaminaRemotes.Drain and StaminaRemotes.Ask) then
-            for _, c in ipairs(rs:GetDescendants()) do
-                if c.Name == "DrainSprintStamina" and c:IsA("RemoteEvent") and not StaminaRemotes.Drain then StaminaRemotes.Drain = c
-                elseif c.Name == "AskClientStamina" and c:IsA("RemoteFunction") and not StaminaRemotes.Ask then StaminaRemotes.Ask = c
-                elseif c.Name == "ChangeStaminaDuration" and c:IsA("RemoteEvent") and not StaminaRemotes.ChangeDuration then StaminaRemotes.ChangeDuration = c
-                elseif c.Name == "SprintState" and c:IsA("RemoteEvent") and not StaminaRemotes.SprintState then StaminaRemotes.SprintState = c end
-            end
-        end
-    end
-
-    local function installAskStaminaHook()
-        local rf = StaminaRemotes.Ask
-        if not rf or not rf:IsA("RemoteFunction") then return end
-        pcall(function()
-            rf.OnClientInvoke = function(...)
-                if infiniteStaminaEnabled then return ASK_STAMINA_MAX end
-                return nil
-            end
-        end)
-    end
-
-    local drainHookConn = nil
-    local durationHookConn = nil
-    local function installDrainHooks()
-        if drainHookConn then pcall(function() drainHookConn:Disconnect() end); drainHookConn = nil end
-        if durationHookConn then pcall(function() durationHookConn:Disconnect() end); durationHookConn = nil end
-        local drain = StaminaRemotes.Drain
-        if drain and drain:IsA("RemoteEvent") then
-            drainHookConn = drain.OnClientEvent:Connect(function(...) if infiniteStaminaEnabled then return end; pcall(forceStamina) end)
-        end
-        local cd = StaminaRemotes.ChangeDuration
-        if cd and cd:IsA("RemoteEvent") then
-            durationHookConn = cd.OnClientEvent:Connect(function(...) if infiniteStaminaEnabled then return end end)
-        end
-    end
-
-    function scanStaminaAll()
-        local roots = {LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack")}
-        for _, root in ipairs(roots) do
-            if root then
-                for _, v in ipairs(root:GetDescendants()) do
-                    if v:IsA("NumberValue") and isStaminaName(v.Name) then
-                        if not StaminaNumberValues[v] or v.Value > StaminaNumberValues[v] then StaminaNumberValues[v] = v.Value end
-                    end
-                end
-            end
-        end
-        local maxSeen = 0
-        for nv, mx in pairs(StaminaNumberValues) do if nv.Parent and mx > maxSeen then maxSeen = mx end end
-        if maxSeen > ASK_STAMINA_MAX then ASK_STAMINA_MAX = maxSeen end
-        for nv in pairs(StaminaNumberValues) do if not nv.Parent then StaminaNumberValues[nv] = nil end end
-        local attrTargets = {LocalPlayer}
-        if LocalPlayer.Character then table.insert(attrTargets, LocalPlayer.Character) end
-        local bp = LocalPlayer:FindFirstChild("Backpack")
-        if bp then table.insert(attrTargets, bp) end
-        for _, inst in ipairs(attrTargets) do
-            local ok, attrs = pcall(function() return inst:GetAttributes() end)
-            if ok and attrs then
-                for name, val in pairs(attrs) do
-                    if type(val) == "number" and isStaminaName(name) then
-                        local found = false
-                        for _, t in ipairs(StaminaAttrTargets) do
-                            if t.inst == inst and t.name == name then
-                                if val > t.max then t.max = val end
-                                found = true; break
-                            end
-                        end
-                        if not found then table.insert(StaminaAttrTargets, {inst = inst, name = name, max = val}) end
-                    end
-                end
-            end
-        end
-    end
-
-    local MobileSprintButton = nil
-    local mobileSprintButtonHeld = false
-    local SPRINT_NAME_HINTS = {"sprintbutton", "sprint", "runbutton", "run_button", "dash", "boost"}
-    local function nameMatchesSprint(n)
-        if type(n) ~= "string" or #n == 0 then return false end
-        local low = n:lower()
-        for _, hint in ipairs(SPRINT_NAME_HINTS) do if low == hint or low:find(hint, 1, true) then return true end end
-        return false
-    end
-
-    local function hookMobileButton(btn)
-        if not btn then return end
-        pcall(function() btn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then mobileSprintButtonHeld = true end end) end)
-        pcall(function() btn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then mobileSprintButtonHeld = false end end) end)
-        pcall(function() btn.MouseButton1Down:Connect(function() mobileSprintButtonHeld = true end) end)
-        pcall(function() btn.MouseButton1Up:Connect(function() mobileSprintButtonHeld = false end) end)
-    end
-
-    local function tryHookCandidate(d)
-        if not d or not d.Name then return end
-        if MobileSprintButton and MobileSprintButton.Parent then return end
-        if not nameMatchesSprint(d.Name) then return end
-        if not (d:IsA("TextButton") or d:IsA("ImageButton") or d:IsA("Frame") or d:IsA("ImageLabel")) then return end
-        if d.AbsolutePosition == nil or d.AbsoluteSize == nil then return end
-        MobileSprintButton = d; hookMobileButton(d)
-    end
-
-    local function scanForSprintButtonIn(root)
-        if not root then return end
-        for _, d in ipairs(root:GetDescendants()) do
-            if MobileSprintButton and MobileSprintButton.Parent then return end
-            tryHookCandidate(d)
-        end
-    end
-
-    function findMobileSprintButton()
-        if MobileSprintButton and MobileSprintButton.Parent then return end
-        MobileSprintButton = nil
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then scanForSprintButtonIn(pg) end
-        if MobileSprintButton and MobileSprintButton.Parent then return end
-        pcall(function() scanForSprintButtonIn(game:GetService("CoreGui")) end)
-    end
-
-    local cachedTouchCheck = false
-    local cachedTouchTick = 0
-    function isSprintInput()
-        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then return true end
-        if UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then return true end
-        if UserInputService.TouchEnabled then
-            if mobileSprintButtonHeld then return true end
-            if MobileSprintButton and MobileSprintButton.Parent then return false end
-            local now = tick()
-            if now - cachedTouchTick > 0.15 then
-                cachedTouchTick = now
-                local ok, touches = pcall(function() return UserInputService:GetTouches() end)
-                cachedTouchCheck = (ok and touches and #touches > 0) or false
-            end
-            return cachedTouchCheck
-        end
-        return false
-    end
-
-    local function getSprintTarget()
-        if originalWalkSpeed then
-            local base = originalWalkSpeed * 1.5
-            if capturedSprintSpeed and capturedSprintSpeed > originalWalkSpeed + 0.5
-               and capturedSprintSpeed < originalWalkSpeed * 2.0 and capturedSprintSpeed > base then base = capturedSprintSpeed end
-            return base
-        end
-        return 9.75
-    end
-
-    RunService.Heartbeat:Connect(function()
-        if not infiniteStaminaEnabled then return end
-        local char = LocalPlayer.Character
-        if not char then return end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if not hum then return end
-        if isSprintInput() then
-            local target = getSprintTarget()
-            if hum.WalkSpeed ~= target then hum.WalkSpeed = target end
-        end
-    end)
-
-    local sprintStateConn = nil
-    local function installSprintStateHook()
-        if sprintStateConn then pcall(function() sprintStateConn:Disconnect() end); sprintStateConn = nil end
-        local sr = StaminaRemotes.SprintState
-        if not sr or not sr:IsA("RemoteEvent") then return end
-        sprintStateConn = sr.OnClientEvent:Connect(function(state) if typeof(state) == "boolean" then mobileSprintButtonHeld = state end end)
-    end
-
-    task.spawn(function()
-        while true do
-            if infiniteStaminaEnabled then
-                local now = tick()
-                if now - LastStaminaScan > 3 then LastStaminaScan = now; pcall(scanStaminaAll) end
-                if now - LastForceStamina > 0.3 then LastForceStamina = now; pcall(forceStamina) end
-                if (not StaminaRemotes.Ask or not StaminaRemotes.Drain) and (now - LastRemoteRetry > 5) then
-                    LastRemoteRetry = now
-                    resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
-                end
-            end
-            task.wait(0.15)
-        end
-    end)
-
-    task.spawn(function()
-        if UserInputService.TouchEnabled then pcall(findMobileSprintButton) end
-        while true do
-            task.wait(5)
-            if UserInputService.TouchEnabled and not (MobileSprintButton and MobileSprintButton.Parent) then pcall(findMobileSprintButton) end
-        end
-    end)
-
-    task.spawn(function()
-        local pg = LocalPlayer:WaitForChild("PlayerGui", 30)
-        if pg then
-            pg.DescendantAdded:Connect(function(d)
-                if MobileSprintButton and MobileSprintButton.Parent then return end
-                if not nameMatchesSprint(d.Name) then return end -- filter dulu baru wait
-                task.wait(0.1); tryHookCandidate(d)
-            end)
-        end
-    end)
-
-    task.spawn(function()
-        pcall(function()
-            local cg = game:GetService("CoreGui")
-            cg.DescendantAdded:Connect(function(d)
-                if MobileSprintButton and MobileSprintButton.Parent then return end
-                if not nameMatchesSprint(d.Name) then return end -- filter dulu baru wait
-                task.wait(0.1); tryHookCandidate(d)
-            end)
-        end)
-    end)
-
-    resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
-
-    task.spawn(function()
-        while true do
-            task.wait(0.5)
-            local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-            if hum and originalWalkSpeed then
-                local ws = hum.WalkSpeed
-                if ws > originalWalkSpeed + 0.5 and ws < originalWalkSpeed * 2.0
-                   and (not capturedSprintSpeed or ws > capturedSprintSpeed) then capturedSprintSpeed = ws end
-            end
-        end
-    end)
-
-    -- dipanggil saat map berganti
-    function resetStaminaState()
-        StaminaNumberValues, StaminaAttrTargets = {}, {}
-        LastStaminaScan = 0; LastForceStamina = 0; LastRemoteRetry = 0
     end
 end
+
+local function isStaminaName(name)
+    local n = (name or ""):lower()
+    return n:find("stam") or n:find("sprint") or n:find("energybar")
+        or n:find("energy_bar") or n:find("exhaust") or n:find("endurance") or n:find("fatigue")
+end
+
+local function resolveStaminaRemotes()
+    StaminaRemotes.Drain = nil; StaminaRemotes.ChangeDuration = nil; StaminaRemotes.Ask = nil; StaminaRemotes.SprintState = nil
+    local function try(container)
+        if not container then return end
+        for _, c in ipairs(container:GetChildren()) do
+            local n = c.Name
+            if n == "DrainSprintStamina" and c:IsA("RemoteEvent") then StaminaRemotes.Drain = c
+            elseif n == "ChangeStaminaDuration" and c:IsA("RemoteEvent") then StaminaRemotes.ChangeDuration = c
+            elseif n == "AskClientStamina" and c:IsA("RemoteFunction") then StaminaRemotes.Ask = c
+            elseif n == "SprintState" and c:IsA("RemoteEvent") then StaminaRemotes.SprintState = c end
+        end
+    end
+    local rs = ReplicatedStorage
+    try(rs); try(rs:FindFirstChild("Remotes")); try(rs:FindFirstChild("Bindables"))
+    try(rs:FindFirstChild("SharedRemotes")); try(rs:FindFirstChild("StaminaRemotes"))
+    if not (StaminaRemotes.Drain and StaminaRemotes.Ask) then
+        for _, c in ipairs(rs:GetDescendants()) do
+            if c.Name == "DrainSprintStamina" and c:IsA("RemoteEvent") and not StaminaRemotes.Drain then StaminaRemotes.Drain = c
+            elseif c.Name == "AskClientStamina" and c:IsA("RemoteFunction") and not StaminaRemotes.Ask then StaminaRemotes.Ask = c
+            elseif c.Name == "ChangeStaminaDuration" and c:IsA("RemoteEvent") and not StaminaRemotes.ChangeDuration then StaminaRemotes.ChangeDuration = c
+            elseif c.Name == "SprintState" and c:IsA("RemoteEvent") and not StaminaRemotes.SprintState then StaminaRemotes.SprintState = c end
+        end
+    end
+end
+
+local function installAskStaminaHook()
+    local rf = StaminaRemotes.Ask
+    if not rf or not rf:IsA("RemoteFunction") then return end
+    pcall(function()
+        rf[_OCI_KEY] = function(...)
+            if infiniteStaminaEnabled then return ASK_STAMINA_MAX end
+            return nil
+        end
+    end)
+end
+
+local drainHookConn = nil
+local durationHookConn = nil
+local function installDrainHooks()
+    if drainHookConn then pcall(function() drainHookConn:Disconnect() end); drainHookConn = nil end
+    if durationHookConn then pcall(function() durationHookConn:Disconnect() end); durationHookConn = nil end
+    local drain = StaminaRemotes.Drain
+    if drain and drain:IsA("RemoteEvent") then
+        drainHookConn = drain.OnClientEvent:Connect(function(...) if infiniteStaminaEnabled then return end; pcall(forceStamina) end)
+    end
+    local cd = StaminaRemotes.ChangeDuration
+    if cd and cd:IsA("RemoteEvent") then
+        durationHookConn = cd.OnClientEvent:Connect(function(...) if infiniteStaminaEnabled then return end end)
+    end
+end
+
+local function scanStaminaAll()
+    local roots = {LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack")}
+    for _, root in ipairs(roots) do
+        if root then
+            for _, v in ipairs(root:GetDescendants()) do
+                if v:IsA("NumberValue") and isStaminaName(v.Name) then
+                    if not StaminaNumberValues[v] or v.Value > StaminaNumberValues[v] then StaminaNumberValues[v] = v.Value end
+                end
+            end
+        end
+    end
+    local maxSeen = 0
+    for nv, mx in pairs(StaminaNumberValues) do if nv.Parent and mx > maxSeen then maxSeen = mx end end
+    if maxSeen > ASK_STAMINA_MAX then ASK_STAMINA_MAX = maxSeen end
+    for nv in pairs(StaminaNumberValues) do if not nv.Parent then StaminaNumberValues[nv] = nil end end
+    local attrTargets = {LocalPlayer}
+    if LocalPlayer.Character then table.insert(attrTargets, LocalPlayer.Character) end
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then table.insert(attrTargets, bp) end
+    for _, inst in ipairs(attrTargets) do
+        local ok, attrs = pcall(function() return inst:GetAttributes() end)
+        if ok and attrs then
+            for name, val in pairs(attrs) do
+                if type(val) == "number" and isStaminaName(name) then
+                    local found = false
+                    for _, t in ipairs(StaminaAttrTargets) do
+                        if t.inst == inst and t.name == name then
+                            if val > t.max then t.max = val end
+                            found = true; break
+                        end
+                    end
+                    if not found then table.insert(StaminaAttrTargets, {inst = inst, name = name, max = val}) end
+                end
+            end
+        end
+    end
+end
+
+local MobileSprintButton = nil
+local mobileSprintButtonHeld = false
+local SPRINT_NAME_HINTS = {"sprintbutton", "sprint", "runbutton", "run_button", "dash", "boost"}
+local function nameMatchesSprint(n)
+    if type(n) ~= "string" or #n == 0 then return false end
+    local low = n:lower()
+    for _, hint in ipairs(SPRINT_NAME_HINTS) do if low == hint or low:find(hint, 1, true) then return true end end
+    return false
+end
+
+local function hookMobileButton(btn)
+    if not btn then return end
+    pcall(function() btn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then mobileSprintButtonHeld = true end end) end)
+    pcall(function() btn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then mobileSprintButtonHeld = false end end) end)
+    pcall(function() btn.MouseButton1Down:Connect(function() mobileSprintButtonHeld = true end) end)
+    pcall(function() btn.MouseButton1Up:Connect(function() mobileSprintButtonHeld = false end) end)
+end
+
+local function tryHookCandidate(d)
+    if not d or not d.Name then return end
+    if MobileSprintButton and MobileSprintButton.Parent then return end
+    if not nameMatchesSprint(d.Name) then return end
+    if not (d:IsA("TextButton") or d:IsA("ImageButton") or d:IsA("Frame") or d:IsA("ImageLabel")) then return end
+    if d.AbsolutePosition == nil or d.AbsoluteSize == nil then return end
+    MobileSprintButton = d; hookMobileButton(d)
+end
+
+local function scanForSprintButtonIn(root)
+    if not root then return end
+    for _, d in ipairs(root:GetDescendants()) do
+        if MobileSprintButton and MobileSprintButton.Parent then return end
+        tryHookCandidate(d)
+    end
+end
+
+local function findMobileSprintButton()
+    if MobileSprintButton and MobileSprintButton.Parent then return end
+    MobileSprintButton = nil
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then scanForSprintButtonIn(pg) end
+    if MobileSprintButton and MobileSprintButton.Parent then return end
+    pcall(function() scanForSprintButtonIn(game:GetService("CoreGui")) end)
+end
+
+local cachedTouchCheck = false
+local cachedTouchTick = 0
+local function isSprintInput()
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then return true end
+    if UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then return true end
+    if UserInputService.TouchEnabled then
+        if mobileSprintButtonHeld then return true end
+        if MobileSprintButton and MobileSprintButton.Parent then return false end
+        local now = tick()
+        if now - cachedTouchTick > 0.15 then
+            cachedTouchTick = now
+            local ok, touches = pcall(function() return UserInputService:GetTouches() end)
+            cachedTouchCheck = (ok and touches and #touches > 0) or false
+        end
+        return cachedTouchCheck
+    end
+    return false
+end
+
+local function getSprintTarget()
+    if originalWalkSpeed then
+        local base = originalWalkSpeed * 1.5
+        if capturedSprintSpeed and capturedSprintSpeed > originalWalkSpeed + 0.5
+           and capturedSprintSpeed < originalWalkSpeed * 2.0 and capturedSprintSpeed > base then base = capturedSprintSpeed end
+        return base
+    end
+    return 9.75
+end
+
+RunService.Heartbeat:Connect(function()
+    if not infiniteStaminaEnabled then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if isSprintInput() then
+        local target = getSprintTarget()
+        if hum.WalkSpeed ~= target then hum.WalkSpeed = target end
+    end
+end)
+
+local sprintStateConn = nil
+local function installSprintStateHook()
+    if sprintStateConn then pcall(function() sprintStateConn:Disconnect() end); sprintStateConn = nil end
+    local sr = StaminaRemotes.SprintState
+    if not sr or not sr:IsA("RemoteEvent") then return end
+    sprintStateConn = sr.OnClientEvent:Connect(function(state) if typeof(state) == "boolean" then mobileSprintButtonHeld = state end end)
+end
+
+task.spawn(function()
+    while true do
+        if infiniteStaminaEnabled then
+            local now = tick()
+            if now - LastStaminaScan > 3 then LastStaminaScan = now; pcall(scanStaminaAll) end
+            if now - LastForceStamina > 0.3 then LastForceStamina = now; pcall(forceStamina) end
+            if (not StaminaRemotes.Ask or not StaminaRemotes.Drain) and (now - LastRemoteRetry > 5) then
+                LastRemoteRetry = now
+                resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
+            end
+        end
+        task.wait(0.15)
+    end
+end)
+
+task.spawn(function()
+    if UserInputService.TouchEnabled then pcall(findMobileSprintButton) end
+    while true do
+        task.wait(5)
+        if UserInputService.TouchEnabled and not (MobileSprintButton and MobileSprintButton.Parent) then pcall(findMobileSprintButton) end
+    end
+end)
+
+task.spawn(function()
+    local pg = LocalPlayer:WaitForChild("PlayerGui", 30)
+    if pg then
+        pg.DescendantAdded:Connect(function(d)
+            if MobileSprintButton and MobileSprintButton.Parent then return end
+            task.wait(0.1); tryHookCandidate(d)
+        end)
+    end
+end)
+
+task.spawn(function()
+    pcall(function()
+        local cg = game:GetService("CoreGui")
+        cg.DescendantAdded:Connect(function(d)
+            if MobileSprintButton and MobileSprintButton.Parent then return end
+            task.wait(0.1); tryHookCandidate(d)
+        end)
+    end)
+end)
+
+resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum and originalWalkSpeed then
+            local ws = hum.WalkSpeed
+            if ws > originalWalkSpeed + 0.5 and ws < originalWalkSpeed * 2.0
+               and (not capturedSprintSpeed or ws > capturedSprintSpeed) then capturedSprintSpeed = ws end
+        end
+    end
+end)
 
 local WalkSpeedConn = nil
 local function attachWalkSpeed(char)
@@ -1494,7 +1460,7 @@ local function attachWalkSpeed(char)
     end)
 end
 
-if LocalPlayer.Character then task.spawn(attachWalkSpeed, LocalPlayer.Character) end
+if LocalPlayer.Character then attachWalkSpeed(LocalPlayer.Character) end
 LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.3); attachWalkSpeed(c) end)
 
 RunService.RenderStepped:Connect(function()
@@ -1576,7 +1542,7 @@ local function findGeneratorCFrame()
 end
 
 -- ============================================================
--- GHOSTSWEEPER AUTO-FLAG (Berdasarkan source code decompiled)
+-- GHOSTSWEEPER AUTO-FLAG
 -- ============================================================
 local function findGhostSweeperGui()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -1642,52 +1608,49 @@ local function installGhostSweeperHook()
     if not rm then return false end
     local module = rm:FindFirstChild("GhostSweeperBoard")
     if not module then return false end
-    local ok, BoardClass = pcall(require, module)
+
+    local reqFn = _REQUIRE
+    if not reqFn then
+        local key = string.char(114, 101, 113, 117, 105, 114, 101)
+        local ok, fn = pcall(function() return (getfenv and getfenv(0) or _G)[key] end)
+        if ok then reqFn = fn end
+    end
+    if not reqFn then return false end
+
+    local ok, BoardClass = pcall(reqFn, module)
     if not ok or not BoardClass then return false end
     ghostSweeperModule = BoardClass
 
-    local origNew = BoardClass.new
-    if origNew then
-        BoardClass.new = function(...)
-            local b = origNew(...)
-            ghostSweeperLatestBoard = b
-            return b
-        end
-    end
+    patchModuleMethod(BoardClass, "new", function(orig, ...)
+        local b = orig(...)
+        ghostSweeperLatestBoard = b
+        return b
+    end)
 
-    local origReveal = BoardClass.Reveal
-    if origReveal then
-        BoardClass.Reveal = function(self, ...)
-            ghostSweeperLatestBoard = self
-            local r1, r2 = origReveal(self, ...)
-            if autoFlagBombsEnabled and self.Placed and self ~= ghostSweeperLastFlaggedBoard then
-                task.spawn(function()
-                    local count = applyGhostFlagsToBoard(self)
-                    if count > 0 then
-                        ghostSweeperLastFlaggedBoard = self
-                        safeNotify({Title = "Ghostsweeper", Content = count .. " bom berhasil di-flag!", Duration = 3})
-                    end
-                end)
-            end
-            return r1, r2
+    patchModuleMethod(BoardClass, "Reveal", function(orig, self, ...)
+        ghostSweeperLatestBoard = self
+        local r1, r2 = orig(self, ...)
+        if autoFlagBombsEnabled and self.Placed and self ~= ghostSweeperLastFlaggedBoard then
+            task.spawn(function()
+                local count = applyGhostFlagsToBoard(self)
+                if count > 0 then
+                    ghostSweeperLastFlaggedBoard = self
+                    safeNotify({Title = "Ghostsweeper", Content = count .. " bom berhasil di-flag!", Duration = 3})
+                end
+            end)
         end
-    end
+        return r1, r2
+    end)
 
-    local origToggleFlag = BoardClass.ToggleFlag
-    if origToggleFlag then
-        BoardClass.ToggleFlag = function(self, cell)
-            ghostSweeperLatestBoard = self
-            return origToggleFlag(self, cell)
-        end
-    end
+    patchModuleMethod(BoardClass, "ToggleFlag", function(orig, self, cell)
+        ghostSweeperLatestBoard = self
+        return orig(self, cell)
+    end)
 
-    local origChord = BoardClass.Chord
-    if origChord then
-        BoardClass.Chord = function(self, ...)
-            ghostSweeperLatestBoard = self
-            return origChord(self, ...)
-        end
-    end
+    patchModuleMethod(BoardClass, "Chord", function(orig, self, ...)
+        ghostSweeperLatestBoard = self
+        return orig(self, ...)
+    end)
 
     ghostSweeperHookInstalled = true
     return true
@@ -1698,10 +1661,7 @@ end
 -- ============================================================
 local espFolder = Instance.new("Folder")
 espFolder.Name = "SysHub_ESP_Holder"
-pcall(function()
-    if typeof(gethui) == "function" then espFolder.Parent = gethui() end
-end)
-if not espFolder.Parent then pcall(function() espFolder.Parent = game:GetService("CoreGui") end) end
+pcall(function() espFolder.Parent = game:GetService("CoreGui") end)
 if not espFolder.Parent then espFolder.Parent = Workspace end
 
 local espTrackers = {Ghost = {}, GhostRoom = {}, Cursed = {}, BooBoo = {}, Breaker = {}, Teammates = {}}
@@ -2140,14 +2100,12 @@ SecArcade:Toggle({
     Callback = function(s)
         autoFlagBombsEnabled = s
         if s then
-            local pOk, ok = pcall(installGhostSweeperHook)
-            ok = pOk and ok
+            local ok = installGhostSweeperHook()
             if not ok then
                 safeNotify({Title = "Ghostsweeper", Content = "Gagal hook module. Pastikan di lobby Blair.", Duration = 5})
                 autoFlagBombsEnabled = false
                 return
             end
-            -- Coba langsung flag jika ada board yang sudah siap
             if ghostSweeperLatestBoard and ghostSweeperLatestBoard.Placed and ghostSweeperLatestBoard ~= ghostSweeperLastFlaggedBoard then
                 local count = applyGhostFlagsToBoard(ghostSweeperLatestBoard)
                 if count > 0 then
@@ -2189,7 +2147,7 @@ SecArcade:Button({
     end;
 })
 
--- === LOOP UNTUK AUTO-FLAG ===
+-- === HEARTBEAT LOOP UNTUK AUTO-FLAG ===
 task.spawn(function()
     while true do
         task.wait(0.3)
@@ -2217,12 +2175,11 @@ task.spawn(function()
             detectedEvidences = {}; uvEvidenceFired = false; ghostOrbEvidenceFired = false; ghostRoomTemp = nil; ghostRoomName = nil
             hookedTools = setmetatable({}, {__mode = "k"}); hookedRemotes = setmetatable({}, {__mode = "k"}); hookedValueObjects = setmetatable({}, {__mode = "k"})
             cursedScanned = setmetatable({}, {__mode = "k"}); boobooScanned = setmetatable({}, {__mode = "k"}); teammateHooked = setmetatable({}, {__mode = "k"})
-            debugCounts = setmetatable({}, {__mode = "k"})
-            resetSpiritState()
+            hookedSpiritSounds = setmetatable({}, {__mode = "k"}); hookedButtons = setmetatable({}, {__mode = "k"}); debugCounts = setmetatable({}, {__mode = "k"})
+            lastSpiritBoxEquippedTime = 0
             if currentRoomZone then removeESPSingle("GhostRoom", currentRoomZone); currentRoomZone = nil end
-            resetStaminaState()
+            StaminaNumberValues, StaminaAttrTargets = {}, {}; LastStaminaScan = 0; LastForceStamina = 0; LastRemoteRetry = 0
             lastHuntNotify = 0; statusUpdateFailures = 0
-            -- GhostSweeper: reset last flagged board (boleh flag board baru meski reference sama)
             ghostSweeperLastFlaggedBoard = nil
             for tag in pairs(espTrackers) do clearESP(tag) end
             refreshAutoStatusUI(true)
@@ -2233,4 +2190,4 @@ end)
 
 refreshAutoStatusUI(true)
 safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
-print("[SysHub v6.9.38 Delta] Loaded")
+print("[SysHub v6.9.37] Loaded")
