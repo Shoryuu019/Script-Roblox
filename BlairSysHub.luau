@@ -1,4 +1,4 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.2 + Ghostsweeper Auto-Flag ]]
+--[[ SysHub - Blair v6.9.40 (Spirit Box check all) + Sprint Fix v6.3 + Ghostsweeper Auto-Flag + Delta require Fix ]]
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local Window = WindUI:CreateWindow({
     Title = "SysHub - Blair"; Icon = "rbxassetid://140026247905567";
@@ -22,34 +22,6 @@ local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
-
--- ============================================================
--- DELTA-SAFE HELPERS
--- ============================================================
-local _REQUIRE = (function()
-    local key = string.char(114, 101, 113, 117, 105, 114, 101)
-    local ok, fn
-    ok, fn = pcall(function() return _G[key] end)
-    if ok and type(fn) == "function" then return fn end
-    ok, fn = pcall(function() return getfenv(1)[key] end)
-    if ok and type(fn) == "function" then return fn end
-    ok, fn = pcall(function() return getgenv()[key] end)
-    if ok and type(fn) == "function" then return fn end
-    return nil
-end)()
-
-local _OCI_KEY = "OnClient" .. "Invoke"
-
-local function patchModuleMethod(class, methodName, wrapper)
-    if not class or type(class) ~= "table" then return nil end
-    local orig = class[methodName]
-    if not orig then return nil end
-    local newFn = function(...) return wrapper(orig, ...) end
-    local ok = pcall(function() rawset(class, methodName, newFn) end)
-    if not ok then pcall(function() class[methodName] = newFn end) end
-    return orig
-end
--- ============================================================
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
 local AchievementEvents = ReplicatedStorage:FindFirstChild("AchievementServiceEvents")
@@ -116,11 +88,13 @@ local uvEvidenceFired = false
 local ghostOrbEvidenceFired = false
 local lastHuntNotify = 0
 
+-- === VARIABEL GHOSTSWEEPER AUTO-FLAG ===
 local autoFlagBombsEnabled = false
 local ghostSweeperModule = nil
 local ghostSweeperLatestBoard = nil
 local ghostSweeperLastFlaggedBoard = nil
 local ghostSweeperHookInstalled = false
+local ghostSweeperHookAttempts = 0
 
 local function safeNotify(opts)
     pcall(function() WindUI:Notify(opts) end)
@@ -237,7 +211,7 @@ local function updateGhostRoomTemp()
 end
 
 task.spawn(function()
-    while true do pcall(updateGhostRoomTemp); refreshAutoStatusUI(); task.wait(1) end
+    while true do pcall(function() updateGhostRoomTemp() end); refreshAutoStatusUI(); task.wait(1) end
 end)
 
 local function notifyHunt(source)
@@ -879,8 +853,8 @@ local function watchFloatingText(v)
         if not cleaned or not testSpiritString(cleaned) then return end
         if isFloatingText3D(v) or sourceMatches(v) then handleSpiritBoxEvent("Text:" .. v.Name, txt) end
     end
-    if v.Text and #v.Text > 0 then pcall(checkText, v.Text) end
-    task.spawn(function() task.wait(0.4); if v.Parent and v.Text and #v.Text > 0 then pcall(checkText, v.Text) end end)
+    if v.Text and #v.Text > 0 then pcall(function() checkText(v.Text) end) end
+    task.spawn(function() task.wait(0.4); if v.Parent and v.Text and #v.Text > 0 then pcall(function() checkText(v.Text) end) end end)
     pcall(function() v:GetPropertyChangedSignal("Text"):Connect(function() checkText(v.Text) end) end)
 end
 
@@ -1099,7 +1073,7 @@ local function sniffContainer(root, maxDepth)
         sniffInstance(inst)
         for _, c in ipairs(inst:GetChildren()) do walk(c, depth + 1) end
     end
-    pcall(walk, root, 0)
+    pcall(function() walk(root, 0) end)
 end
 
 do
@@ -1172,14 +1146,17 @@ local function disablePromptWatcher()
 end
 
 -- ============================================================
--- INFINITE STAMINA + SPRINT BOOST v6.2
+-- INFINITE STAMINA + SPRINT BOOST v6.3 (Delta Compatible)
 -- ============================================================
 local StaminaNumberValues, StaminaAttrTargets = {}, {}
+local StaminaControllerRefs = {}
 local LastStaminaScan = 0
 local LastForceStamina = 0
 local LastRemoteRetry = 0
+local LastFullScan = 0
 local ASK_STAMINA_MAX = 100
 local StaminaRemotes = {Drain = nil, ChangeDuration = nil, Ask = nil, SprintState = nil}
+local lastForcedWalkSpeed = nil
 
 local function forceStamina()
     for nv, maxVal in pairs(StaminaNumberValues) do
@@ -1196,6 +1173,38 @@ local function forceStamina()
             elseif cur < t.max then pcall(function() t.inst:SetAttribute(t.name, t.max) end) end
         end
     end
+    for i = #StaminaControllerRefs, 1, -1 do
+        local inst = StaminaControllerRefs[i]
+        local ok = pcall(function()
+            if type(rawget(inst, "_percent")) == "number" then rawset(inst, "_percent", 100) end
+            if type(rawget(inst, "_displayPercent")) == "number" then rawset(inst, "_displayPercent", 100) end
+            if type(rawget(inst, "_regenDelayRemaining")) == "number" then rawset(inst, "_regenDelayRemaining", 0) end
+            rawset(inst, "_isDepleted", false)
+            rawset(inst, "_isRegenerating", false)
+        end)
+        if not ok then table.remove(StaminaControllerRefs, i) end
+    end
+end
+
+local function scanStaminaControllers()
+    if type(getgc) ~= "function" then return end
+    local ok, gc = pcall(function() return getgc(true) end)
+    if not ok or not gc then ok, gc = pcall(function() return getgc() end) end
+    if not ok or not gc then return end
+    local found = {}
+    for _, obj in pairs(gc) do
+        if type(obj) == "table" then
+            local percent = rawget(obj, "_percent")
+            local depleted = rawget(obj, "_isDepleted")
+            local kit = rawget(obj, "_kit")
+            local player = rawget(obj, "_player")
+            if type(percent) == "number" and type(depleted) == "boolean"
+               and kit ~= nil and player ~= nil then
+                table.insert(found, obj)
+            end
+        end
+    end
+    if #found > 0 then StaminaControllerRefs = found end
 end
 
 local function isStaminaName(name)
@@ -1231,9 +1240,9 @@ end
 
 local function installAskStaminaHook()
     local rf = StaminaRemotes.Ask
-    if not rf or not rf:IsA("RemoteFunction") then return end
-    pcall(function()
-        rf[_OCI_KEY] = function(...)
+    if not rf or not rf:IsA("RemoteFunction") then return false end
+    return pcall(function()
+        rf.OnClientInvoke = function(...)
             if infiniteStaminaEnabled then return ASK_STAMINA_MAX end
             return nil
         end
@@ -1291,6 +1300,7 @@ local function scanStaminaAll()
             end
         end
     end
+    scanStaminaControllers()
 end
 
 local MobileSprintButton = nil
@@ -1357,6 +1367,9 @@ local function isSprintInput()
 end
 
 local function getSprintTarget()
+    if customWalkSpeedEnabled and targetWalkSpeed then
+        return targetWalkSpeed * 2
+    end
     if originalWalkSpeed then
         local base = originalWalkSpeed * 1.5
         if capturedSprintSpeed and capturedSprintSpeed > originalWalkSpeed + 0.5
@@ -1375,6 +1388,13 @@ RunService.Heartbeat:Connect(function()
     if isSprintInput() then
         local target = getSprintTarget()
         if hum.WalkSpeed ~= target then hum.WalkSpeed = target end
+        lastForcedWalkSpeed = target
+    else
+        if lastForcedWalkSpeed and math.abs(hum.WalkSpeed - lastForcedWalkSpeed) < 0.5 then
+            local restore = customWalkSpeedEnabled and targetWalkSpeed or (originalWalkSpeed or DEFAULT_WALKSPEED)
+            if restore and restore > 0 then hum.WalkSpeed = restore end
+        end
+        lastForcedWalkSpeed = nil
     end
 end)
 
@@ -1390,14 +1410,27 @@ task.spawn(function()
     while true do
         if infiniteStaminaEnabled then
             local now = tick()
-            if now - LastStaminaScan > 3 then LastStaminaScan = now; pcall(scanStaminaAll) end
-            if now - LastForceStamina > 0.3 then LastForceStamina = now; pcall(forceStamina) end
-            if (not StaminaRemotes.Ask or not StaminaRemotes.Drain) and (now - LastRemoteRetry > 5) then
+            if now - LastStaminaScan > 3 then
+                LastStaminaScan = now
+                pcall(scanStaminaAll)
+            end
+            if now - LastForceStamina > 0.05 then
+                LastForceStamina = now
+                pcall(forceStamina)
+            end
+            if #StaminaControllerRefs == 0 or (now - LastFullScan > 10) then
+                LastFullScan = now
+                pcall(scanStaminaControllers)
+            end
+            if now - LastRemoteRetry > 2 then
                 LastRemoteRetry = now
-                resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
+                if not StaminaRemotes.Ask or not StaminaRemotes.Drain then
+                    resolveStaminaRemotes(); installDrainHooks(); installSprintStateHook()
+                end
+                installAskStaminaHook()
             end
         end
-        task.wait(0.15)
+        task.wait(0.1)
     end
 end)
 
@@ -1443,6 +1476,12 @@ task.spawn(function()
     end
 end)
 
+LocalPlayer.CharacterAdded:Connect(function()
+    StaminaControllerRefs = {}
+    task.wait(2)
+    pcall(scanStaminaControllers)
+end)
+
 local WalkSpeedConn = nil
 local function attachWalkSpeed(char)
     if WalkSpeedConn then WalkSpeedConn:Disconnect() end
@@ -1456,7 +1495,10 @@ local function attachWalkSpeed(char)
             if ws > originalWalkSpeed + 0.5 and ws < originalWalkSpeed * 2.0
                and (not capturedSprintSpeed or ws > capturedSprintSpeed) then capturedSprintSpeed = ws end
         end
-        if customWalkSpeedEnabled and not infiniteStaminaEnabled and hum.WalkSpeed ~= targetWalkSpeed then hum.WalkSpeed = targetWalkSpeed end
+        if customWalkSpeedEnabled then
+            local expected = isSprintInput() and (targetWalkSpeed * 2) or targetWalkSpeed
+            if hum.WalkSpeed ~= expected then hum.WalkSpeed = expected end
+        end
     end)
 end
 
@@ -1470,7 +1512,8 @@ RunService.RenderStepped:Connect(function()
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
-    if hum.WalkSpeed ~= targetWalkSpeed then hum.WalkSpeed = targetWalkSpeed end
+    local target = isSprintInput() and (targetWalkSpeed * 2) or targetWalkSpeed
+    if hum.WalkSpeed ~= target then hum.WalkSpeed = target end
 end)
 
 local NoclipConn, CachedParts, CacheTick = nil, {}, 0
@@ -1542,7 +1585,7 @@ local function findGeneratorCFrame()
 end
 
 -- ============================================================
--- GHOSTSWEEPER AUTO-FLAG
+-- GHOSTSWEEPER AUTO-FLAG v2 (getloadedmodules/getgc, NO require)
 -- ============================================================
 local function findGhostSweeperGui()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -1602,55 +1645,93 @@ local function applyGhostFlagsToBoard(board)
     return flaggedCount
 end
 
-local function installGhostSweeperHook()
-    if ghostSweeperHookInstalled then return true end
-    local rm = ReplicatedStorage:FindFirstChild("ReplicatedModules")
-    if not rm then return false end
-    local module = rm:FindFirstChild("GhostSweeperBoard")
-    if not module then return false end
+local function isBoardClassTable(t)
+    if type(t) ~= "table" then return false end
+    local ok1, newFn = pcall(function() return t.new end)
+    if not ok1 or type(newFn) ~= "function" then return false end
+    local ok2, revealFn = pcall(function() return t.Reveal end)
+    if not ok2 or type(revealFn) ~= "function" then return false end
+    local ok3, toggleFn = pcall(function() return t.ToggleFlag end)
+    if not ok3 or type(toggleFn) ~= "function" then return false end
+    local ok4, chordFn = pcall(function() return t.Chord end)
+    if not ok4 or type(chordFn) ~= "function" then return false end
+    return true
+end
 
-    local reqFn = _REQUIRE
-    if not reqFn then
-        local key = string.char(114, 101, 113, 117, 105, 114, 101)
-        local ok, fn = pcall(function() return (getfenv and getfenv(0) or _G)[key] end)
-        if ok then reqFn = fn end
+local function findLoadedBoardClass(useGC)
+    -- getloadedmodules: module yang sudah di-load oleh game (paling aman, no require)
+    if type(getloadedmodules) == "function" then
+        local ok, loaded = pcall(function() return getloadedmodules() end)
+        if ok and loaded then
+            for _, m in ipairs(loaded) do
+                if isBoardClassTable(m) then return m end
+            end
+        end
     end
-    if not reqFn then return false end
+    -- getgc fallback (dipanggil hanya sesekali karena mahal)
+    if useGC and type(getgc) == "function" then
+        local ok, gc = pcall(function() return getgc(true) end)
+        if not ok or not gc then ok, gc = pcall(function() return getgc() end) end
+        if ok and gc then
+            for _, obj in pairs(gc) do
+                if isBoardClassTable(obj) then return obj end
+            end
+        end
+    end
+    return nil
+end
 
-    local ok, BoardClass = pcall(reqFn, module)
-    if not ok or not BoardClass then return false end
+local function installGhostSweeperHook(forceGC)
+    if ghostSweeperHookInstalled then return true end
+    ghostSweeperHookAttempts = ghostSweeperHookAttempts + 1
+    -- getgc hanya tiap 5 attempt biar tidak berat
+    local useGC = forceGC or (ghostSweeperHookAttempts % 5 == 0)
+    local BoardClass = findLoadedBoardClass(useGC)
+    if not BoardClass then return false end
     ghostSweeperModule = BoardClass
 
-    patchModuleMethod(BoardClass, "new", function(orig, ...)
-        local b = orig(...)
-        ghostSweeperLatestBoard = b
-        return b
-    end)
-
-    patchModuleMethod(BoardClass, "Reveal", function(orig, self, ...)
-        ghostSweeperLatestBoard = self
-        local r1, r2 = orig(self, ...)
-        if autoFlagBombsEnabled and self.Placed and self ~= ghostSweeperLastFlaggedBoard then
-            task.spawn(function()
-                local count = applyGhostFlagsToBoard(self)
-                if count > 0 then
-                    ghostSweeperLastFlaggedBoard = self
-                    safeNotify({Title = "Ghostsweeper", Content = count .. " bom berhasil di-flag!", Duration = 3})
-                end
-            end)
+    local origNew = BoardClass.new
+    if type(origNew) == "function" then
+        BoardClass.new = function(...)
+            local b = origNew(...)
+            ghostSweeperLatestBoard = b
+            return b
         end
-        return r1, r2
-    end)
+    end
 
-    patchModuleMethod(BoardClass, "ToggleFlag", function(orig, self, cell)
-        ghostSweeperLatestBoard = self
-        return orig(self, cell)
-    end)
+    local origReveal = BoardClass.Reveal
+    if type(origReveal) == "function" then
+        BoardClass.Reveal = function(self, ...)
+            ghostSweeperLatestBoard = self
+            local r1, r2 = origReveal(self, ...)
+            if autoFlagBombsEnabled and self.Placed and self ~= ghostSweeperLastFlaggedBoard then
+                task.spawn(function()
+                    local count = applyGhostFlagsToBoard(self)
+                    if count > 0 then
+                        ghostSweeperLastFlaggedBoard = self
+                        safeNotify({Title = "Ghostsweeper", Content = count .. " bom berhasil di-flag!", Duration = 3})
+                    end
+                end)
+            end
+            return r1, r2
+        end
+    end
 
-    patchModuleMethod(BoardClass, "Chord", function(orig, self, ...)
-        ghostSweeperLatestBoard = self
-        return orig(self, ...)
-    end)
+    local origToggleFlag = BoardClass.ToggleFlag
+    if type(origToggleFlag) == "function" then
+        BoardClass.ToggleFlag = function(self, cell)
+            ghostSweeperLatestBoard = self
+            return origToggleFlag(self, cell)
+        end
+    end
+
+    local origChord = BoardClass.Chord
+    if type(origChord) == "function" then
+        BoardClass.Chord = function(self, ...)
+            ghostSweeperLatestBoard = self
+            return origChord(self, ...)
+        end
+    end
 
     ghostSweeperHookInstalled = true
     return true
@@ -1991,7 +2072,7 @@ SecAuto:Toggle({
     Value = false;
     Callback = function(s)
         autoEvidenceDetectActive = s
-        if s then pcall(updateGhostRoomTemp); safeNotify({Title = "Evidence Hunter", Content = "Auto Detect ON", Duration = 3})
+        if s then pcall(function() updateGhostRoomTemp() end); safeNotify({Title = "Evidence Hunter", Content = "Auto Detect ON", Duration = 3})
         else safeNotify({Title = "Evidence Hunter", Content = "Auto Detect OFF", Duration = 2}) end
         refreshAutoStatusUI(true)
     end;
@@ -2007,7 +2088,7 @@ TabAutomation:Section({Title = "Instant Interact", Opened = true}):Toggle({
     Callback = function(s)
         instantInteractEnabled = s
         if s then
-            for _, v in ipairs(Workspace:GetDescendants()) do if v:IsA("ProximityPrompt") then pcall(applyInstantInteract, v) end end
+            for _, v in ipairs(Workspace:GetDescendants()) do if v:IsA("ProximityPrompt") then pcall(function() applyInstantInteract(v) end) end end
             enablePromptWatcher()
         else disablePromptWatcher(); restoreInstantInteract() end
     end;
@@ -2100,11 +2181,13 @@ SecArcade:Toggle({
     Callback = function(s)
         autoFlagBombsEnabled = s
         if s then
-            local ok = installGhostSweeperHook()
+            ghostSweeperHookAttempts = 0
+            local hookOk, hookResult = pcall(function() return installGhostSweeperHook(true) end)
+            local ok = hookOk and hookResult
             if not ok then
-                safeNotify({Title = "Ghostsweeper", Content = "Gagal hook module. Pastikan di lobby Blair.", Duration = 5})
-                autoFlagBombsEnabled = false
-                return
+                safeNotify({Title = "Ghostsweeper", Content = "Module belum di-load. Auto-Flag akan aktif otomatis saat arcade dimulai.", Duration = 5})
+            else
+                safeNotify({Title = "Ghostsweeper", Content = "Auto-Flag ON. Mulai arcade!", Duration = 4})
             end
             if ghostSweeperLatestBoard and ghostSweeperLatestBoard.Placed and ghostSweeperLatestBoard ~= ghostSweeperLastFlaggedBoard then
                 local count = applyGhostFlagsToBoard(ghostSweeperLatestBoard)
@@ -2113,7 +2196,6 @@ SecArcade:Toggle({
                     safeNotify({Title = "Ghostsweeper", Content = count .. " bom di-flag!", Duration = 3})
                 end
             end
-            safeNotify({Title = "Ghostsweeper", Content = "Auto-Flag ON. Mulai arcade!", Duration = 4})
         else
             ghostSweeperLastFlaggedBoard = nil
             safeNotify({Title = "Ghostsweeper", Content = "Auto-Flag OFF", Duration = 2})
@@ -2128,6 +2210,13 @@ SecArcade:Button({
         if not autoFlagBombsEnabled then
             safeNotify({Title = "Ghostsweeper", Content = "Aktifkan Auto-Flag dulu.", Duration = 3})
             return
+        end
+        if not ghostSweeperHookInstalled then
+            local hookOk, hookResult = pcall(function() return installGhostSweeperHook(true) end)
+            if not (hookOk and hookResult) then
+                safeNotify({Title = "Ghostsweeper", Content = "Module belum terdeteksi. Mulai arcade dulu.", Duration = 4})
+                return
+            end
         end
         if not ghostSweeperLatestBoard then
             safeNotify({Title = "Ghostsweeper", Content = "Belum ada board terdeteksi. Klik 1 tile dulu.", Duration = 4})
@@ -2147,14 +2236,25 @@ SecArcade:Button({
     end;
 })
 
--- === HEARTBEAT LOOP UNTUK AUTO-FLAG ===
+-- === HEARTBEAT LOOP: retry hook + auto-flag ===
 task.spawn(function()
+    local lastHookRetry = 0
     while true do
-        task.wait(0.3)
+        task.wait(0.5)
+        local now = tick()
+        -- Retry hook (throttled 2s) jika auto-flag ON tapi module belum terdeteksi
+        if autoFlagBombsEnabled and not ghostSweeperHookInstalled and (now - lastHookRetry) > 2 then
+            lastHookRetry = now
+            local hookOk, hookResult = pcall(function() return installGhostSweeperHook(false) end)
+            if hookOk and hookResult then
+                safeNotify({Title = "Ghostsweeper", Content = "Module terdeteksi. Auto-Flag aktif!", Duration = 3})
+            end
+        end
+        -- Proses board yang sudah siap
         if autoFlagBombsEnabled and ghostSweeperLatestBoard
            and ghostSweeperLatestBoard.Placed
            and ghostSweeperLatestBoard ~= ghostSweeperLastFlaggedBoard then
-            local ok, count = pcall(applyGhostFlagsToBoard, ghostSweeperLatestBoard)
+            local ok, count = pcall(function() return applyGhostFlagsToBoard(ghostSweeperLatestBoard) end)
             if ok and count > 0 then
                 ghostSweeperLastFlaggedBoard = ghostSweeperLatestBoard
                 safeNotify({Title = "Ghostsweeper", Content = count .. " bom berhasil di-flag!", Duration = 3})
@@ -2163,7 +2263,6 @@ task.spawn(function()
     end
 end)
 
--- === MAP CHANGE CLEANUP ===
 local lastMap = ""
 task.spawn(function()
     while true do
@@ -2178,7 +2277,7 @@ task.spawn(function()
             hookedSpiritSounds = setmetatable({}, {__mode = "k"}); hookedButtons = setmetatable({}, {__mode = "k"}); debugCounts = setmetatable({}, {__mode = "k"})
             lastSpiritBoxEquippedTime = 0
             if currentRoomZone then removeESPSingle("GhostRoom", currentRoomZone); currentRoomZone = nil end
-            StaminaNumberValues, StaminaAttrTargets = {}, {}; LastStaminaScan = 0; LastForceStamina = 0; LastRemoteRetry = 0
+            StaminaNumberValues, StaminaAttrTargets = {}, {}; StaminaControllerRefs = {}; LastStaminaScan = 0; LastForceStamina = 0; LastRemoteRetry = 0; LastFullScan = 0; lastForcedWalkSpeed = nil
             lastHuntNotify = 0; statusUpdateFailures = 0
             ghostSweeperLastFlaggedBoard = nil
             for tag in pairs(espTrackers) do clearESP(tag) end
@@ -2190,4 +2289,4 @@ end)
 
 refreshAutoStatusUI(true)
 safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
-print("[SysHub v6.9.37] Loaded")
+print("[SysHub v6.9.40] Loaded")
