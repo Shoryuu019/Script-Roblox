@@ -1,5 +1,11 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.4 + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
+--[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
 local S = {}
+
+S.shared = (getgenv and getgenv()) or _G
+if not S.shared.SysHubStaminaState then
+    S.shared.SysHubStaminaState = { enabled = false, ctrl = nil, hooked = false, mobileHeld = false }
+end
+S.staminaState = S.shared.SysHubStaminaState
 
 S.WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 if not S.WindUI then
@@ -109,6 +115,7 @@ S.sprintGuiHooked = setmetatable({}, {__mode = "k"})
 S._sprintBind = nil
 S._customSpeedBind = nil
 S._wsGuardFlag = false
+S._staminaCtrl = nil
 
 local function safeNotify(opts)
     pcall(function() S.WindUI:Notify(opts) end)
@@ -1160,7 +1167,7 @@ local function disablePromptWatcher()
 end
 
 -- ============================================================
--- INFINITE STAMINA + SPRINT BOOST v6.4
+-- INFINITE STAMINA + SPRINT BOOST v6.5 (StaminaController Hook)
 -- ============================================================
 S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}
 S.LastStaminaScan = 0
@@ -1299,10 +1306,10 @@ end
 
 local function hookMobileButton(btn)
     if not btn then return end
-    pcall(function() btn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then S.mobileSprintButtonHeld = true end end) end)
-    pcall(function() btn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then S.mobileSprintButtonHeld = false end end) end)
-    pcall(function() btn.MouseButton1Down:Connect(function() S.mobileSprintButtonHeld = true end) end)
-    pcall(function() btn.MouseButton1Up:Connect(function() S.mobileSprintButtonHeld = false end) end)
+    pcall(function() btn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then S.mobileSprintButtonHeld = true; S.staminaState.mobileHeld = true end end) end)
+    pcall(function() btn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch then S.mobileSprintButtonHeld = false; S.staminaState.mobileHeld = false end end) end)
+    pcall(function() btn.MouseButton1Down:Connect(function() S.mobileSprintButtonHeld = true; S.staminaState.mobileHeld = true end) end)
+    pcall(function() btn.MouseButton1Up:Connect(function() S.mobileSprintButtonHeld = false; S.staminaState.mobileHeld = false end) end)
 end
 
 local function tryHookCandidate(d)
@@ -1331,6 +1338,47 @@ local function findMobileSprintButton()
     pcall(function() scanForSprintButtonIn(game:GetService("CoreGui")) end)
 end
 
+local function hookStaminaController()
+    if S.staminaState.hooked then
+        if S.staminaState.ctrl then S._staminaCtrl = S.staminaState.ctrl end
+        return true
+    end
+    local rm = S.ReplicatedStorage:FindFirstChild("ReplicatedModules")
+    if not rm then return false end
+    local mod = rm:FindFirstChild("StaminaController")
+    if not mod then return false end
+    local ok, klass = pcall(require, mod)
+    if not ok or type(klass) ~= "table" then return false end
+    local origNew = klass.new
+    if type(origNew) == "function" then
+        klass.new = function(...)
+            local obj = origNew(...)
+            S.staminaState.ctrl = obj
+            S._staminaCtrl = obj
+            return obj
+        end
+    end
+    local origUpdate = klass.Update
+    if type(origUpdate) ~= "function" then return false end
+    klass.Update = function(self, args)
+        S.staminaState.ctrl = self
+        S._staminaCtrl = self
+        if S.staminaState.enabled then
+            if type(args) ~= "table" then args = {} end
+            args.BypassLimits = true
+            if S.UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+               or S.UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+               or S.staminaState.mobileHeld then
+                args.WantsSprint = true
+                args.PhysicallySprinting = true
+            end
+        end
+        return origUpdate(self, args)
+    end
+    S.staminaState.hooked = true
+    return true
+end
+
 local function checkSprintState()
     local char = S.LocalPlayer.Character
     if char then
@@ -1355,19 +1403,26 @@ end
 S.cachedTouchCheck = false
 S.cachedTouchTick = 0
 local function isSprintInput()
+    local ctrl = S.staminaState.ctrl or S._staminaCtrl
+    if ctrl then
+        local ok, spr = pcall(function() return ctrl:IsSprinting() end)
+        if ok and spr then return true end
+    end
     if checkSprintState() then return true end
     if S.UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then return true end
     if S.UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then return true end
+    if S.staminaState.mobileHeld then return true end
     if S.UserInputService.TouchEnabled then
         if S.mobileSprintButtonHeld then return true end
-        if S.MobileSprintButton and S.MobileSprintButton.Parent then return false end
-        local now = tick()
-        if now - S.cachedTouchTick > 0.15 then
-            S.cachedTouchTick = now
-            local ok, touches = pcall(function() return S.UserInputService:GetTouches() end)
-            S.cachedTouchCheck = (ok and touches and #touches > 0) or false
+        if not S.MobileSprintButton then
+            local now = tick()
+            if now - S.cachedTouchTick > 0.15 then
+                S.cachedTouchTick = now
+                local ok, touches = pcall(function() return S.UserInputService:GetTouches() end)
+                S.cachedTouchCheck = (ok and touches and #touches > 0) or false
+            end
+            if S.cachedTouchCheck then return true end
         end
-        return S.cachedTouchCheck
     end
     return false
 end
@@ -1392,7 +1447,12 @@ local function installSprintStateHook()
     if S.sprintStateConn then pcall(function() S.sprintStateConn:Disconnect() end); S.sprintStateConn = nil end
     local sr = S.StaminaRemotes.SprintState
     if not sr or not sr:IsA("RemoteEvent") then return end
-    S.sprintStateConn = sr.OnClientEvent:Connect(function(state) if typeof(state) == "boolean" then S.mobileSprintButtonHeld = state end end)
+    S.sprintStateConn = sr.OnClientEvent:Connect(function(state)
+        if typeof(state) == "boolean" then
+            S.mobileSprintButtonHeld = state
+            S.staminaState.mobileHeld = state
+        end
+    end)
 end
 
 task.spawn(function()
@@ -1440,7 +1500,13 @@ end)
 
 resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
 
--- Hook nilai GUI yang menandakan status sprint (untuk tombol toggle mobile)
+task.spawn(function()
+    while true do
+        if hookStaminaController() then break end
+        task.wait(0.5)
+    end
+end)
+
 local function hookSprintGuiValue(v)
     if not v or S.sprintGuiHooked[v] then return end
     if not (v:IsA("BoolValue") or v:IsA("IntValue") or v:IsA("NumberValue")) then return end
@@ -1448,11 +1514,10 @@ local function hookSprintGuiValue(v)
     if not n:find("sprint") and not n:find("run") then return end
     S.sprintGuiHooked[v] = true
     local function update()
-        if v:IsA("BoolValue") then
-            S.mobileSprintButtonHeld = v.Value
-        else
-            S.mobileSprintButtonHeld = (v.Value > 0)
-        end
+        local val
+        if v:IsA("BoolValue") then val = v.Value else val = (v.Value > 0) end
+        S.mobileSprintButtonHeld = val
+        S.staminaState.mobileHeld = val
     end
     update()
     v:GetPropertyChangedSignal("Value"):Connect(update)
@@ -1494,7 +1559,6 @@ local function attachWalkSpeed(char)
         if S.customWalkSpeedEnabled and not S.infiniteStaminaEnabled and hum.WalkSpeed ~= S.targetWalkSpeed then
             S._wsGuardFlag = true; hum.WalkSpeed = S.targetWalkSpeed; S._wsGuardFlag = false
         end
-        -- Guard: jika infinite stamina aktif dan sprint sedang aktif tapi game menimpa WalkSpeed
         if S.infiniteStaminaEnabled and isSprintInput() then
             local target = getSprintTarget()
             if hum.WalkSpeed ~= target then
@@ -1507,7 +1571,6 @@ end
 if S.LocalPlayer.Character then attachWalkSpeed(S.LocalPlayer.Character) end
 S.LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.3); attachWalkSpeed(c) end)
 
--- Override sprint speed paling akhir setiap frame
 if S._sprintBind then pcall(function() S.RunService:UnbindFromRenderStep(S._sprintBind) end) end
 S._sprintBind = "SysHub_SprintSpeed"
 S.RunService:BindToRenderStep(S._sprintBind, Enum.RenderPriority.Last.Value, function()
@@ -1524,7 +1587,6 @@ S.RunService:BindToRenderStep(S._sprintBind, Enum.RenderPriority.Last.Value, fun
     end
 end)
 
--- Override custom walkspeed paling akhir setiap frame
 if S._customSpeedBind then pcall(function() S.RunService:UnbindFromRenderStep(S._customSpeedBind) end) end
 S._customSpeedBind = "SysHub_CustomSpeed"
 S.RunService:BindToRenderStep(S._customSpeedBind, Enum.RenderPriority.Last.Value, function()
@@ -2105,7 +2167,9 @@ S.SecMove:Toggle({
     Title = "Infinite Stamina + Sprint Boost"; Value = false;
     Callback = function(s)
         S.infiniteStaminaEnabled = s
+        S.staminaState.enabled = s
         if s then
+            hookStaminaController()
             pcall(scanStaminaAll)
             pcall(forceStamina)
             if S.UserInputService.TouchEnabled then pcall(findMobileSprintButton) end
