@@ -1,3 +1,5 @@
+local _ok, _err = pcall(function()
+
 --[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.3 + Ghostsweeper Auto-Flag ]]
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 local Window = WindUI:CreateWindow({
@@ -2178,4 +2180,39 @@ end)
 
 refreshAutoStatusUI(true)
 safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
-print("[SysHub v6.9.37] Loaded")
+print("[SysHub v6.9.37-fix] Loaded")
+
+end)
+
+if not _ok then
+    warn("[SysHub FATAL]", _err)
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "SysHub_Error"
+    pcall(function() sg.Parent = game:GetService("CoreGui") end)
+    if not sg.Parent then sg.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui") end
+    local frame = Instance.new("Frame", sg)
+    frame.Size = UDim2.new(0.9, 0, 0.5, 0)
+    frame.Position = UDim2.new(0.05, 0, 0.25, 0)
+    frame.BackgroundColor3 = Color3.fromRGB(30, 0, 0)
+    frame.BackgroundTransparency = 0.1
+    frame.BorderSizePixel = 0
+    local title = Instance.new("TextLabel", frame)
+    title.Size = UDim2.new(1, 0, 0, 40)
+    title.BackgroundColor3 = Color3.fromRGB(180, 0, 0)
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 18
+    title.Text = "SysHub ERROR (kirim ke admin)"
+    local tb = Instance.new("TextBox", frame)
+    tb.Size = UDim2.new(1, -20, 1, -50)
+    tb.Position = UDim2.new(0, 10, 0, 45)
+    tb.BackgroundTransparency = 1
+    tb.TextColor3 = Color3.fromRGB(255, 180, 180)
+    tb.Font = Enum.Font.Code
+    tb.TextSize = 14
+    tb.TextWrapped = true
+    tb.TextEditable = false
+    tb.TextXAlignment = Enum.TextXAlignment.Left
+    tb.TextYAlignment = Enum.TextYAlignment.Top
+    tb.Text = tostring(_err)
+end
