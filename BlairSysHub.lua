@@ -1,18 +1,27 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.3 + Ghostsweeper Auto-Flag ]]
+--[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.3 + Ghostsweeper Auto-Flag + Delta Mobile Fix ]]
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+if not WindUI then
+    WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+end
+
 local Window = WindUI:CreateWindow({
     Title = "SysHub - Blair"; Icon = "rbxassetid://140026247905567";
     Author = "Premium"; Folder = "SysHub";
     Size = UDim2.fromOffset(640, 540); MinSize = Vector2.new(550, 420);
     Resizable = true; Theme = "Sky";
 })
+
 pcall(function()
     Window:EditOpenButton({
         Title = "SysHub - Blair"; Icon = "ghost";
         CornerRadius = UDim.new(0, 30); StrokeThickness = 1.5;
         Color = ColorSequence.new(Color3.fromHex("87CEFA"), Color3.fromHex("191970"));
-        OnlyMobile = false; Enabled = true; Draggable = true;
+        OnlyMobile = true; Enabled = true; Draggable = true;
     })
+end)
+
+pcall(function()
+    if Window.Open then Window:Open() end
 end)
 
 local Players = game:GetService("Players")
@@ -23,7 +32,7 @@ local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 
-local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes") or ReplicatedStorage:WaitForChild("Remotes", 2)
 local AchievementEvents = ReplicatedStorage:FindFirstChild("AchievementServiceEvents")
 local OnAchievementAwarded = AchievementEvents and AchievementEvents:FindFirstChild("OnAchievementAwarded")
 local SelectGhostRemote = Remotes and (Remotes:FindFirstChild("SelectGhost") or Remotes:FindFirstChild("SelectGhost1"))
@@ -1336,8 +1345,6 @@ local function getSprintTarget()
     local baseWS = customWalkSpeedEnabled and targetWalkSpeed or originalWalkSpeed
     if baseWS then
         local base = baseWS * 1.5
-        -- capturedSprintSpeed hanya dipakai saat Custom OFF, supaya
-        -- kalau user toggle Custom ON lalu OFF, sprint normal tetap benar
         if not customWalkSpeedEnabled and capturedSprintSpeed and originalWalkSpeed
            and capturedSprintSpeed > originalWalkSpeed + 0.5
            and capturedSprintSpeed < originalWalkSpeed * 2.0
@@ -1414,7 +1421,6 @@ end)
 
 resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
 
--- === FIXED: Hanya capture sprint speed asli game saat Custom OFF ===
 task.spawn(function()
     while true do
         task.wait(0.5)
@@ -1435,7 +1441,6 @@ local function attachWalkSpeed(char)
     if not hum then return end
     if not originalWalkSpeed then originalWalkSpeed = hum.WalkSpeed end
     WalkSpeedConn = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-        -- === FIXED: jangan capture saat Custom aktif ===
         if originalWalkSpeed and not customWalkSpeedEnabled then
             local ws = hum.WalkSpeed
             if ws > originalWalkSpeed + 0.5 and ws < originalWalkSpeed * 2.0
@@ -1527,7 +1532,7 @@ local function findGeneratorCFrame()
 end
 
 -- ============================================================
--- GHOSTSWEEPER AUTO-FLAG (Berdasarkan source code decompiled)
+-- GHOSTSWEEPER AUTO-FLAG
 -- ============================================================
 local function findGhostSweeperGui()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -2135,7 +2140,6 @@ SecArcade:Button({
     end;
 })
 
--- === HEARTBEAT LOOP UNTUK AUTO-FLAG ===
 task.spawn(function()
     while true do
         task.wait(0.3)
@@ -2178,4 +2182,4 @@ end)
 
 refreshAutoStatusUI(true)
 safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
-print("[SysHub v6.9.37-fix] Loaded")
+print("[SysHub v6.9.37] Loaded")
