@@ -1,4 +1,4 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.3 + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
+--[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.4 + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
 local S = {}
 
 S.WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
@@ -104,6 +104,11 @@ S.ghostSweeperModule = nil
 S.ghostSweeperLatestBoard = nil
 S.ghostSweeperLastFlaggedBoard = nil
 S.ghostSweeperHookInstalled = false
+
+S.sprintGuiHooked = setmetatable({}, {__mode = "k"})
+S._sprintBind = nil
+S._customSpeedBind = nil
+S._wsGuardFlag = false
 
 local function safeNotify(opts)
     pcall(function() S.WindUI:Notify(opts) end)
@@ -1155,7 +1160,7 @@ local function disablePromptWatcher()
 end
 
 -- ============================================================
--- INFINITE STAMINA + SPRINT BOOST v6.3 (Custom WalkSpeed aware)
+-- INFINITE STAMINA + SPRINT BOOST v6.4
 -- ============================================================
 S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}
 S.LastStaminaScan = 0
@@ -1167,9 +1172,11 @@ S.StaminaRemotes = {Drain = nil, ChangeDuration = nil, Ask = nil, SprintState = 
 local function forceStamina()
     for nv, maxVal in pairs(S.StaminaNumberValues) do
         if nv.Parent then
-            local cur = nv.Value
-            if cur > maxVal then S.StaminaNumberValues[nv] = cur
-            elseif cur < maxVal then nv.Value = maxVal end
+            if nv:IsA("NumberValue") or nv:IsA("IntValue") then
+                local cur = nv.Value
+                if cur > maxVal then S.StaminaNumberValues[nv] = cur
+                elseif cur < maxVal then nv.Value = maxVal end
+            end
         end
     end
     for _, t in ipairs(S.StaminaAttrTargets) do
@@ -1239,11 +1246,11 @@ local function installDrainHooks()
 end
 
 local function scanStaminaAll()
-    local roots = {S.LocalPlayer.Character, S.LocalPlayer:FindFirstChild("Backpack")}
+    local roots = {S.LocalPlayer.Character, S.LocalPlayer}
     for _, root in ipairs(roots) do
         if root then
             for _, v in ipairs(root:GetDescendants()) do
-                if v:IsA("NumberValue") and isStaminaName(v.Name) then
+                if (v:IsA("NumberValue") or v:IsA("IntValue")) and isStaminaName(v.Name) then
                     if not S.StaminaNumberValues[v] or v.Value > S.StaminaNumberValues[v] then S.StaminaNumberValues[v] = v.Value end
                 end
             end
@@ -1254,7 +1261,11 @@ local function scanStaminaAll()
     if maxSeen > S.ASK_STAMINA_MAX then S.ASK_STAMINA_MAX = maxSeen end
     for nv in pairs(S.StaminaNumberValues) do if not nv.Parent then S.StaminaNumberValues[nv] = nil end end
     local attrTargets = {S.LocalPlayer}
-    if S.LocalPlayer.Character then table.insert(attrTargets, S.LocalPlayer.Character) end
+    if S.LocalPlayer.Character then 
+        table.insert(attrTargets, S.LocalPlayer.Character)
+        local hum = S.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if hum then table.insert(attrTargets, hum) end
+    end
     local bp = S.LocalPlayer:FindFirstChild("Backpack")
     if bp then table.insert(attrTargets, bp) end
     for _, inst in ipairs(attrTargets) do
@@ -1320,9 +1331,31 @@ local function findMobileSprintButton()
     pcall(function() scanForSprintButtonIn(game:GetService("CoreGui")) end)
 end
 
+local function checkSprintState()
+    local char = S.LocalPlayer.Character
+    if char then
+        local attr = char:GetAttribute("Sprinting") or char:GetAttribute("IsSprinting") or char:GetAttribute("Sprint") or char:GetAttribute("Running")
+        if attr == true then return true end
+        for _, v in ipairs(char:GetChildren()) do
+            local n = v.Name:lower()
+            if v:IsA("BoolValue") and (n:find("sprint") or n:find("run")) and v.Value then return true end
+            if v:IsA("IntValue") and (n:find("sprint") or n:find("run")) and v.Value > 0 then return true end
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            local hattr = hum:GetAttribute("Sprinting") or hum:GetAttribute("IsSprinting")
+            if hattr == true then return true end
+        end
+    end
+    local lattr = S.LocalPlayer:GetAttribute("Sprinting") or S.LocalPlayer:GetAttribute("IsSprinting")
+    if lattr == true then return true end
+    return false
+end
+
 S.cachedTouchCheck = false
 S.cachedTouchTick = 0
 local function isSprintInput()
+    if checkSprintState() then return true end
     if S.UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then return true end
     if S.UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then return true end
     if S.UserInputService.TouchEnabled then
@@ -1353,18 +1386,6 @@ local function getSprintTarget()
     end
     return 9.75
 end
-
-S.RunService.Heartbeat:Connect(function()
-    if not S.infiniteStaminaEnabled then return end
-    local char = S.LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    if isSprintInput() then
-        local target = getSprintTarget()
-        if hum.WalkSpeed ~= target then hum.WalkSpeed = target end
-    end
-end)
 
 S.sprintStateConn = nil
 local function installSprintStateHook()
@@ -1419,6 +1440,31 @@ end)
 
 resolveStaminaRemotes(); installAskStaminaHook(); installDrainHooks(); installSprintStateHook()
 
+-- Hook nilai GUI yang menandakan status sprint (untuk tombol toggle mobile)
+local function hookSprintGuiValue(v)
+    if not v or S.sprintGuiHooked[v] then return end
+    if not (v:IsA("BoolValue") or v:IsA("IntValue") or v:IsA("NumberValue")) then return end
+    local n = v.Name:lower()
+    if not n:find("sprint") and not n:find("run") then return end
+    S.sprintGuiHooked[v] = true
+    local function update()
+        if v:IsA("BoolValue") then
+            S.mobileSprintButtonHeld = v.Value
+        else
+            S.mobileSprintButtonHeld = (v.Value > 0)
+        end
+    end
+    update()
+    v:GetPropertyChangedSignal("Value"):Connect(update)
+end
+task.spawn(function()
+    local pg = S.LocalPlayer:WaitForChild("PlayerGui", 15)
+    if pg then
+        for _, d in ipairs(pg:GetDescendants()) do hookSprintGuiValue(d) end
+        pg.DescendantAdded:Connect(function(d) task.wait(0.1); hookSprintGuiValue(d) end)
+    end
+end)
+
 task.spawn(function()
     while true do
         task.wait(0.5)
@@ -1439,26 +1485,58 @@ local function attachWalkSpeed(char)
     if not hum then return end
     if not S.originalWalkSpeed then S.originalWalkSpeed = hum.WalkSpeed end
     S.WalkSpeedConn = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+        if S._wsGuardFlag then return end
         if S.originalWalkSpeed and not S.customWalkSpeedEnabled then
             local ws = hum.WalkSpeed
             if ws > S.originalWalkSpeed + 0.5 and ws < S.originalWalkSpeed * 2.0
                and (not S.capturedSprintSpeed or ws > S.capturedSprintSpeed) then S.capturedSprintSpeed = ws end
         end
-        if S.customWalkSpeedEnabled and not S.infiniteStaminaEnabled and hum.WalkSpeed ~= S.targetWalkSpeed then hum.WalkSpeed = S.targetWalkSpeed end
+        if S.customWalkSpeedEnabled and not S.infiniteStaminaEnabled and hum.WalkSpeed ~= S.targetWalkSpeed then
+            S._wsGuardFlag = true; hum.WalkSpeed = S.targetWalkSpeed; S._wsGuardFlag = false
+        end
+        -- Guard: jika infinite stamina aktif dan sprint sedang aktif tapi game menimpa WalkSpeed
+        if S.infiniteStaminaEnabled and isSprintInput() then
+            local target = getSprintTarget()
+            if hum.WalkSpeed ~= target then
+                S._wsGuardFlag = true; hum.WalkSpeed = target; S._wsGuardFlag = false
+            end
+        end
     end)
 end
 
 if S.LocalPlayer.Character then attachWalkSpeed(S.LocalPlayer.Character) end
 S.LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.3); attachWalkSpeed(c) end)
 
-S.RunService.RenderStepped:Connect(function()
+-- Override sprint speed paling akhir setiap frame
+if S._sprintBind then pcall(function() S.RunService:UnbindFromRenderStep(S._sprintBind) end) end
+S._sprintBind = "SysHub_SprintSpeed"
+S.RunService:BindToRenderStep(S._sprintBind, Enum.RenderPriority.Last.Value, function()
+    if not S.infiniteStaminaEnabled then return end
+    local char = S.LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if isSprintInput() then
+        local target = getSprintTarget()
+        if hum.WalkSpeed ~= target then
+            S._wsGuardFlag = true; hum.WalkSpeed = target; S._wsGuardFlag = false
+        end
+    end
+end)
+
+-- Override custom walkspeed paling akhir setiap frame
+if S._customSpeedBind then pcall(function() S.RunService:UnbindFromRenderStep(S._customSpeedBind) end) end
+S._customSpeedBind = "SysHub_CustomSpeed"
+S.RunService:BindToRenderStep(S._customSpeedBind, Enum.RenderPriority.Last.Value, function()
     if not S.customWalkSpeedEnabled then return end
     if S.infiniteStaminaEnabled and isSprintInput() then return end
     local char = S.LocalPlayer.Character
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
-    if hum.WalkSpeed ~= S.targetWalkSpeed then hum.WalkSpeed = S.targetWalkSpeed end
+    if hum.WalkSpeed ~= S.targetWalkSpeed then
+        S._wsGuardFlag = true; hum.WalkSpeed = S.targetWalkSpeed; S._wsGuardFlag = false
+    end
 end)
 
 S.NoclipConn, S.CachedParts, S.CacheTick = nil, {}, 0
@@ -2025,7 +2103,17 @@ S.TabESP:Section({Title = "Vision", Opened = true}):Toggle({Title = "FullBright 
 S.SecMove = S.TabMovement:Section({Title = "Movement", Opened = true})
 S.SecMove:Toggle({
     Title = "Infinite Stamina + Sprint Boost"; Value = false;
-    Callback = function(s) S.infiniteStaminaEnabled = s; if s then pcall(scanStaminaAll); pcall(forceStamina); if S.UserInputService.TouchEnabled then pcall(findMobileSprintButton) end end end;
+    Callback = function(s)
+        S.infiniteStaminaEnabled = s
+        if s then
+            pcall(scanStaminaAll)
+            pcall(forceStamina)
+            if S.UserInputService.TouchEnabled then pcall(findMobileSprintButton) end
+            safeNotify({Title = "Stamina", Content = "Infinite Stamina ON", Duration = 3})
+        else
+            safeNotify({Title = "Stamina", Content = "Infinite Stamina OFF", Duration = 2})
+        end
+    end;
 })
 S.SecMove:Toggle({Title = "Infinite NoClip"; Value = false; Callback = function(s) S.infiniteNoclipEnabled = s; if s then enableNoclip() else disableNoclip() end end;})
 
