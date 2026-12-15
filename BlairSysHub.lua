@@ -1,4 +1,3 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.3 + Ghostsweeper Auto-Flag + Delta Mobile Fix ]]
 local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
 if not WindUI then
     WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
