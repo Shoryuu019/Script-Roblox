@@ -1,4 +1,4 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
+--[[ SysHub - Blair v6.9.39 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
 local S = {}
 
 S.shared = (getgenv and getgenv()) or _G
@@ -117,9 +117,180 @@ S._customSpeedBind = nil
 S._wsGuardFlag = false
 S._staminaCtrl = nil
 
-local function safeNotify(opts)
-    pcall(function() S.WindUI:Notify(opts) end)
-end
+-- ============================================================
+-- RESPONSIVE NOTIFICATION SYSTEM (custom GUI, anti-rate-limit)
+-- ============================================================
+local safeNotify = (function()
+    local TweenService = game:GetService("TweenService")
+    local CoreGui = game:GetService("CoreGui")
+    local PlayerGui = S.Players.LocalPlayer:WaitForChild("PlayerGui")
+
+    local GUI_NAME = "SysHub_Notifications"
+    local MAX_NOTIFS = 5
+    local DEFAULT_DURATION = 4
+
+    pcall(function() local e = CoreGui:FindFirstChild(GUI_NAME); if e then e:Destroy() end end)
+    pcall(function() local e = PlayerGui:FindFirstChild(GUI_NAME); if e then e:Destroy() end end)
+
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = GUI_NAME
+    screenGui.ResetOnSpawn = false
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screenGui.DisplayOrder = 2147483647
+
+    local parentOk = pcall(function() screenGui.Parent = CoreGui end)
+    if not parentOk or not screenGui.Parent then
+        screenGui.Parent = PlayerGui
+    end
+
+    local container = Instance.new("Frame")
+    container.Name = "Container"
+    container.Size = UDim2.new(0, 320, 1, -40)
+    container.Position = UDim2.new(1, -340, 0, 20)
+    container.BackgroundTransparency = 1
+    container.Parent = screenGui
+
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+    listLayout.Padding = UDim.new(0, 8)
+    listLayout.Parent = container
+
+    local activeNotifs = {}
+    local layoutOrder = 0
+
+    local function createNotif(title, content)
+        local frame = Instance.new("Frame")
+        frame.Name = "Notif"
+        frame.Size = UDim2.new(1, 0, 0, 72)
+        frame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+        frame.BackgroundTransparency = 0.05
+        frame.BorderSizePixel = 0
+        frame.ClipsDescendants = true
+        layoutOrder = layoutOrder + 1
+        frame.LayoutOrder = layoutOrder
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 10)
+        corner.Parent = frame
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(135, 206, 250)
+        stroke.Thickness = 1.5
+        stroke.Transparency = 0.3
+        stroke.Parent = frame
+
+        local accent = Instance.new("Frame")
+        accent.Name = "Accent"
+        accent.Size = UDim2.new(0, 4, 1, -16)
+        accent.Position = UDim2.new(0, 0, 0, 8)
+        accent.BackgroundColor3 = Color3.fromRGB(135, 206, 250)
+        accent.BorderSizePixel = 0
+        accent.Parent = frame
+
+        local accentCorner = Instance.new("UICorner")
+        accentCorner.CornerRadius = UDim.new(0, 10)
+        accentCorner.Parent = accent
+
+        local titleLabel = Instance.new("TextLabel")
+        titleLabel.Name = "Title"
+        titleLabel.Size = UDim2.new(1, -20, 0, 22)
+        titleLabel.Position = UDim2.new(0, 14, 0, 8)
+        titleLabel.BackgroundTransparency = 1
+        titleLabel.TextColor3 = Color3.fromRGB(135, 206, 250)
+        titleLabel.TextSize = 14
+        titleLabel.Font = Enum.Font.GothamBold
+        titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+        titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        titleLabel.Text = title
+        titleLabel.Parent = frame
+
+        local contentLabel = Instance.new("TextLabel")
+        contentLabel.Name = "Content"
+        contentLabel.Size = UDim2.new(1, -20, 0, 30)
+        contentLabel.Position = UDim2.new(0, 14, 0, 32)
+        contentLabel.BackgroundTransparency = 1
+        contentLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+        contentLabel.TextSize = 12
+        contentLabel.Font = Enum.Font.Gotham
+        contentLabel.TextXAlignment = Enum.TextXAlignment.Left
+        contentLabel.TextYAlignment = Enum.TextYAlignment.Top
+        contentLabel.TextWrapped = true
+        contentLabel.TextTruncate = Enum.TextTruncate.AtEnd
+        contentLabel.Text = content
+        contentLabel.Parent = frame
+
+        local progress = Instance.new("Frame")
+        progress.Name = "Progress"
+        progress.Size = UDim2.new(1, 0, 0, 3)
+        progress.Position = UDim2.new(0, 0, 1, -3)
+        progress.BackgroundColor3 = Color3.fromRGB(135, 206, 250)
+        progress.BorderSizePixel = 0
+        progress.Parent = frame
+
+        return frame, progress
+    end
+
+    local function showNotif(title, content, duration)
+        if #activeNotifs >= MAX_NOTIFS then
+            local oldest = table.remove(activeNotifs, 1)
+            if oldest and oldest.frame then
+                pcall(function() oldest.frame:Destroy() end)
+            end
+        end
+
+        local frame, progress = createNotif(title, content)
+        frame.Parent = container
+
+        frame.Position = UDim2.new(1, 50, 0, 0)
+        TweenService:Create(
+            frame,
+            TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+            {Position = UDim2.new(0, 0, 0, 0)}
+        ):Play()
+
+        TweenService:Create(
+            progress,
+            TweenInfo.new(duration, Enum.EasingStyle.Linear),
+            {Size = UDim2.new(0, 0, 0, 3)}
+        ):Play()
+
+        local data = {frame = frame, progress = progress}
+        table.insert(activeNotifs, data)
+
+        task.delay(duration, function()
+            if not frame.Parent then return end
+            local slideOut = TweenService:Create(
+                frame,
+                TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+                {Position = UDim2.new(1, 50, 0, 0)}
+            )
+            slideOut:Play()
+            slideOut.Completed:Wait()
+            pcall(function() frame:Destroy() end)
+            for i, d in ipairs(activeNotifs) do
+                if d.frame == frame then
+                    table.remove(activeNotifs, i)
+                    break
+                end
+            end
+        end)
+    end
+
+    return function(opts)
+        if not opts then return end
+        local title = tostring(opts.Title or "SysHub")
+        local content = tostring(opts.Content or opts.Text or "")
+        local duration = tonumber(opts.Duration) or DEFAULT_DURATION
+        if duration < 1 then duration = 1 end
+        if duration > 10 then duration = 10 end
+        task.spawn(function()
+            pcall(function()
+                showNotif(title, content, duration)
+            end)
+        end)
+    end
+end)()
 
 local function isFreezingValue(val)
     if type(val) ~= "number" then return false end
@@ -2332,4 +2503,4 @@ end)
 
 refreshAutoStatusUI(true)
 safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
-print("[SysHub v6.9.37] Loaded")
+print("[SysHub v6.9.39] Loaded")
