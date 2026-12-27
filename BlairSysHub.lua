@@ -81,6 +81,14 @@ S.ghostEvidencesMap = {
 S.detectedEvidences = {}
 S.ghostRoomTemp = nil
 S.ghostRoomName = nil
+S.ghostRoomZone = nil
+S.roamRoomZone = nil
+S.roamRoomName = nil
+S.roamRoomTemp = nil
+S.ghostRoomState = nil
+S.roomTempHistory = {}
+S.freezingConfirmCounts = setmetatable({}, {__mode = "k"})
+S.lastGhostRoomSwitch = 0
 S.autoEvidenceDetectActive = false
 S.autoLockGhostActive = false
 S.autoDeduce3rdEvidence = true
@@ -293,9 +301,9 @@ local safeNotify = (function()
 end)()
 
 local function isFreezingValue(val)
-    if type(val) ~= "number" then return false end
+    if type(val) ~= "number" or val ~= val then return false end
     if val <= 0 then return true end
-    return math.floor(val * 100 + 0.5) / 100 <= 0.09
+    return math.floor(val * 100 + 0.5) <= 9
 end
 
 local function matchGhostsFromEvidences(list)
@@ -332,9 +340,23 @@ local function updateAutoStatusText()
         else ghostStr = "Sisa " .. #cand .. ": " .. table.concat(cand, ", ") end
     end
     local tempStr = ""
-    if S.ghostRoomTemp then
+    if S.ghostRoomTemp ~= nil then
+        local stateTag = ""
+        if S.ghostRoomState == "FREEZING" then
+            stateTag = " [FREEZING]"
+        elseif S.ghostRoomState == "CAP_010" then
+            stateTag = " [Mentok 0.10 / Non-Freezing]"
+        elseif S.ghostRoomState == "COOLING" then
+            stateTag = " [Menurun]"
+        elseif S.ghostRoomState == "COLDEST" then
+            stateTag = " [Terdingin]"
+        end
         tempStr = "\nSuhu Ghost Room: " .. string.format("%.2f", S.ghostRoomTemp) .. " C"
         if S.ghostRoomName then tempStr = tempStr .. " (" .. S.ghostRoomName .. ")" end
+        tempStr = tempStr .. stateTag
+        if S.roamRoomName and S.roamRoomTemp ~= nil then
+            tempStr = tempStr .. "\nRoam Terdeteksi: " .. S.roamRoomName .. " (" .. string.format("%.2f", S.roamRoomTemp) .. " C)"
+        end
     else
         tempStr = "\nSuhu Ghost Room: menunggu data..."
     end
@@ -379,31 +401,249 @@ local function addDetectedEvidence(name)
     refreshAutoStatusUI(true)
 end
 
+function S._isExcludedZone(z)
+    if not z then return true end
+    local zn = z.Name:lower()
+    if z:FindFirstChild("Exclude") then return true end
+    local okAttr, attrEx = pcall(function() return z:GetAttribute("Exclude") end)
+    if okAttr and attrEx == true then return true end
+    if zn:find("hitbox", 1, true) or zn:find("zonelist", 1, true) or zn == "zones" then return true end
+    if zn == "outside" or zn == "exterior" or zn == "van" or zn == "truck" or zn == "lobby" then return true end
+    return false
+end
+
+function S._getTempRefSample(samples, targetTime)
+    local best = samples[1]
+    for i = 1, #samples do
+        if samples[i].t <= targetTime then
+            best = samples[i]
+        else
+            break
+        end
+    end
+    return best
+end
+
 local function updateGhostRoomTemp()
     local map = S.Workspace:FindFirstChild("Map")
     local zones = map and map:FindFirstChild("Zones")
-    if not zones then return end
-    local coldest, coldestTemp = nil, 999
+    if not zones then
+        S.ghostRoomTemp = nil; S.ghostRoomName = nil; S.ghostRoomZone = nil
+        S.roamRoomZone = nil; S.roamRoomName = nil; S.roamRoomTemp = nil
+        S.ghostRoomState = nil
+        return
+    end
+
+    local now = tick()
+    local validRooms = {}
+    local activeSet = {}
+    local allTemps = {}
+    local maxTemp = -999
+
     for _, z in ipairs(zones:GetChildren()) do
-        local zn = z.Name:lower()
-        local skip = z:FindFirstChild("Exclude") or zn:find("hitbox") or zn:find("zonelist") or zn == "zones"
-        if not skip then
+        if not S._isExcludedZone(z) then
             local tv = z:FindFirstChild("_____Temperature")
-            if tv and tv:IsA("NumberValue") and typeof(tv.Value) == "number" and tv.Value < coldestTemp then
-                coldestTemp = tv.Value; coldest = z
+            if tv and (tv:IsA("NumberValue") or tv:IsA("IntValue")) and typeof(tv.Value) == "number" then
+                local temp = tv.Value
+                if temp > -100 and temp < 100 then
+                    activeSet[z] = true
+                    if temp > maxTemp then maxTemp = temp end
+                    table.insert(allTemps, temp)
+
+                    local hist = S.roomTempHistory[z]
+                    if not hist then
+                        hist = { samples = {}, wasAboveFreezing = (temp > 0.10) }
+                        S.roomTempHistory[z] = hist
+                    end
+                    if temp > 0.10 then hist.wasAboveFreezing = true end
+
+                    local samples = hist.samples
+                    table.insert(samples, { t = now, temp = temp })
+                    while #samples > 1 and (now - samples[1].t) > 10 do
+                        table.remove(samples, 1)
+                    end
+
+                    table.insert(validRooms, { zone = z, temp = temp, hist = hist })
+                end
             end
         end
     end
-    if coldest then
-        S.ghostRoomTemp = coldestTemp; S.ghostRoomName = coldest.Name
-        if S.autoEvidenceDetectActive and isFreezingValue(coldestTemp) then addDetectedEvidence("Freezing Temperatures") end
+
+    for z in pairs(S.roomTempHistory) do
+        if not activeSet[z] or not z.Parent then
+            S.roomTempHistory[z] = nil
+        end
+    end
+
+    if #validRooms == 0 then
+        S.ghostRoomTemp = nil; S.ghostRoomName = nil; S.ghostRoomZone = nil
+        S.roamRoomZone = nil; S.roamRoomName = nil; S.roamRoomTemp = nil
+        S.ghostRoomState = nil
+        return
+    end
+
+    table.sort(allTemps)
+    local ambientTemp = allTemps[math.ceil(#allTemps / 2)]
+    if maxTemp <= 0.1 and allTemps[1] >= 0 then
+        S.ghostRoomTemp = nil; S.ghostRoomName = nil; S.ghostRoomZone = nil
+        S.roamRoomZone = nil; S.roamRoomName = nil; S.roamRoomTemp = nil
+        S.ghostRoomState = nil
+        return
+    end
+
+    local allRates = {}
+    for _, r in ipairs(validRooms) do
+        local samples = r.hist.samples
+        local medRef = S._getTempRefSample(samples, now - 6)
+        local shortRef = S._getTempRefSample(samples, now - 2.5)
+        local dtMed = now - medRef.t
+        local dtShort = now - shortRef.t
+        r.dtMed = dtMed
+        r.dtShort = dtShort
+        r.rateMed = (dtMed >= 1.2) and ((r.temp - medRef.temp) / dtMed) or 0
+        r.rateShort = (dtShort >= 0.8) and ((r.temp - shortRef.temp) / dtShort) or 0
+
+        local rMin, rMax = r.temp, r.temp
+        for _, s in ipairs(samples) do
+            if s.temp < rMin then rMin = s.temp end
+            if s.temp > rMax then rMax = s.temp end
+        end
+        r.recentMin = rMin
+        r.recentMax = rMax
+        r.warmRise = r.temp - rMin
+        r.coolDrop = rMax - r.temp
+        table.insert(allRates, r.rateMed)
+    end
+
+    table.sort(allRates)
+    local medianRate = allRates[math.ceil(#allRates / 2)]
+    for _, r in ipairs(validRooms) do
+        r.relRate = r.rateMed - medianRate
+        r.relRateShort = r.rateShort - medianRate
+    end
+
+    for _, r in ipairs(validRooms) do
+        if isFreezingValue(r.temp) then
+            local confirmed = (r.temp < -0.005) or (r.temp > 0.005) or r.hist.wasAboveFreezing
+            if not confirmed then
+                S.freezingConfirmCounts[r.zone] = (S.freezingConfirmCounts[r.zone] or 0) + 1
+                if S.freezingConfirmCounts[r.zone] >= 2 and ambientTemp > 1.0 then
+                    confirmed = true
+                end
+            else
+                S.freezingConfirmCounts[r.zone] = 2
+            end
+            r.freezingConfirmed = confirmed
+            if S.autoEvidenceDetectActive and confirmed then
+                addDetectedEvidence("Freezing Temperatures")
+            end
+        else
+            S.freezingConfirmCounts[r.zone] = 0
+            r.freezingConfirmed = false
+        end
+    end
+
+    local byZone = {}
+    local coldest = validRooms[1]
+    for _, r in ipairs(validRooms) do
+        byZone[r.zone] = r
+        if r.temp < coldest.temp then
+            coldest = r
+        end
+    end
+
+    local curEntry = S.ghostRoomZone and byZone[S.ghostRoomZone] or nil
+    local bestOtherFloor = nil
+    local bestOtherCooling = nil
+
+    for _, r in ipairs(validRooms) do
+        if not curEntry or r.zone ~= curEntry.zone then
+            local uninitZero = (math.abs(r.temp) <= 0.005 and not r.freezingConfirmed)
+            if not uninitZero and r.temp <= 0.15 and r.warmRise < 0.25 then
+                if not bestOtherFloor or r.temp < bestOtherFloor.temp then
+                    bestOtherFloor = r
+                end
+            end
+            if r.dtMed >= 2.0 and r.coolDrop >= 0.55 and r.relRate <= -0.10 and r.relRateShort <= -0.04 then
+                if not bestOtherCooling or r.relRate < bestOtherCooling.relRate then
+                    bestOtherCooling = r
+                end
+            end
+        end
+    end
+
+    local chosen = curEntry
+    if not curEntry then
+        if bestOtherFloor then
+            chosen = bestOtherFloor
+        elseif bestOtherCooling and bestOtherCooling.temp < coldest.temp + 1.5 then
+            chosen = bestOtherCooling
+        else
+            chosen = coldest
+        end
+        S.lastGhostRoomSwitch = now
     else
-        S.ghostRoomTemp = nil; S.ghostRoomName = nil
+        local curAtFloor = (curEntry.temp <= 0.15 and curEntry.warmRise < 0.25)
+        local curActivelyCooling = (curEntry.dtMed >= 2.0 and curEntry.relRate <= -0.08 and curEntry.relRateShort <= -0.03)
+        local curWarming = (curEntry.warmRise >= 0.40 and curEntry.rateShort > 0.03 and curEntry.rateMed > 0.02)
+
+        if bestOtherFloor and (
+            curWarming
+            or curEntry.temp > bestOtherFloor.temp + 0.30
+            or (isFreezingValue(bestOtherFloor.temp) and bestOtherFloor.freezingConfirmed and not isFreezingValue(curEntry.temp))
+        ) then
+            chosen = bestOtherFloor
+            S.lastGhostRoomSwitch = now
+        elseif curWarming and bestOtherCooling and bestOtherCooling.coolDrop >= 0.80 and (now - (S.lastGhostRoomSwitch or 0)) >= 3.0 then
+            chosen = bestOtherCooling
+            S.lastGhostRoomSwitch = now
+        elseif coldest.zone ~= curEntry.zone and not curAtFloor and not curActivelyCooling then
+            local coldestWarming = (coldest.warmRise >= 0.35 and coldest.rateMed > 0.02)
+            local coldestUninitZero = (math.abs(coldest.temp) <= 0.005 and not coldest.freezingConfirmed)
+            if not coldestUninitZero and not coldestWarming and coldest.temp < curEntry.temp - 0.45 and coldest.rateShort <= curEntry.rateShort + 0.06 then
+                chosen = coldest
+                S.lastGhostRoomSwitch = now
+            end
+        end
+    end
+
+    S.ghostRoomZone = chosen.zone
+    S.ghostRoomTemp = chosen.temp
+    S.ghostRoomName = chosen.zone.Name
+
+    if isFreezingValue(chosen.temp) then
+        S.ghostRoomState = "FREEZING"
+    elseif math.floor(chosen.temp * 100 + 0.5) <= 12 then
+        S.ghostRoomState = "CAP_010"
+    elseif (chosen.dtMed >= 1.5 and chosen.relRate <= -0.08) or (chosen.coolDrop >= 0.6 and chosen.temp < ambientTemp - 0.5) then
+        S.ghostRoomState = "COOLING"
+    else
+        S.ghostRoomState = "COLDEST"
+    end
+
+    local roamCandidate = nil
+    for _, r in ipairs(validRooms) do
+        if r.zone ~= chosen.zone then
+            if r.dtMed >= 1.5 and r.coolDrop >= 0.55 and r.relRate <= -0.10 and r.relRateShort <= -0.04 then
+                if not roamCandidate or r.relRate < roamCandidate.relRate then
+                    roamCandidate = r
+                end
+            end
+        end
+    end
+    if roamCandidate then
+        S.roamRoomZone = roamCandidate.zone
+        S.roamRoomName = roamCandidate.zone.Name
+        S.roamRoomTemp = roamCandidate.temp
+    else
+        S.roamRoomZone = nil
+        S.roamRoomName = nil
+        S.roamRoomTemp = nil
     end
 end
 
 task.spawn(function()
-    while true do pcall(updateGhostRoomTemp); refreshAutoStatusUI(); task.wait(1) end
+    while true do pcall(updateGhostRoomTemp); refreshAutoStatusUI(); task.wait(0.5) end
 end)
 
 local function notifyHunt(source)
@@ -603,7 +843,8 @@ end
 if S.FreezingObjectiveRemote and S.FreezingObjectiveRemote:IsA("RemoteEvent") then
     S.FreezingObjectiveRemote.OnClientEvent:Connect(function(...)
         if not S.autoEvidenceDetectActive then return end
-        if S.ghostRoomTemp and isFreezingValue(S.ghostRoomTemp) then addDetectedEvidence("Freezing Temperatures") end
+        pcall(updateGhostRoomTemp)
+        if S.ghostRoomTemp ~= nil and isFreezingValue(S.ghostRoomTemp) then addDetectedEvidence("Freezing Temperatures") end
     end)
 end
 
@@ -2068,36 +2309,65 @@ local function scanGhostESP()
 end
 
 S.currentRoomZone = nil
+S.currentRoamZone = nil
 local function scanGhostRoomESP()
     if not S.espEnabled.GhostRoom then
-        if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
+        clearESP("GhostRoom")
+        S.currentRoomZone = nil
+        S.currentRoamZone = nil
         return
     end
-    local map = S.Workspace:FindFirstChild("Map")
-    local zones = map and map:FindFirstChild("Zones")
-    if not zones then return end
-    local coldest, coldestTemp = nil, 999
-    for _, z in ipairs(zones:GetChildren()) do
-        local zn = z.Name:lower()
-        local skip = z:FindFirstChild("Exclude") or zn:find("hitbox") or zn:find("zonelist") or zn == "zones"
-        if not skip then
-            local tv = z:FindFirstChild("_____Temperature")
-            if tv and tv:IsA("NumberValue") and typeof(tv.Value) == "number" and tv.Value < coldestTemp then coldestTemp = tv.Value; coldest = z end
-        end
+    if not S.ghostRoomZone or not S.ghostRoomZone.Parent then
+        pcall(updateGhostRoomTemp)
     end
-    if not coldest then
-        if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
+    local zone = S.ghostRoomZone
+    if not zone or not zone.Parent then
+        clearESP("GhostRoom")
+        S.currentRoomZone = nil
+        S.currentRoamZone = nil
         return
     end
-    if S.currentRoomZone and S.currentRoomZone ~= coldest then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
-    if S.currentRoomZone and not S.currentRoomZone.Parent then S.currentRoomZone = nil end
-    local p = coldest:IsA("BasePart") and coldest or coldest:FindFirstChildWhichIsA("BasePart", true)
+    if S.currentRoomZone and S.currentRoomZone ~= zone then
+        removeESPSingle("GhostRoom", S.currentRoomZone)
+        S.currentRoomZone = nil
+    end
+    local p = zone:IsA("BasePart") and zone or zone:FindFirstChildWhichIsA("BasePart", true)
     if p then
-        local isFreezing = isFreezingValue(coldestTemp)
-        local color = isFreezing and Color3.fromRGB(0, 255, 255) or Color3.fromRGB(100, 180, 255)
-        local tag = isFreezing and "FREEZING" or "COLDEST"
-        addESP("GhostRoom", coldest, p, tag .. " " .. coldest.Name .. " (" .. string.format("%.2f", coldestTemp) .. ")", color)
-        S.currentRoomZone = coldest
+        local temp = S.ghostRoomTemp or 0
+        local isFreezing = isFreezingValue(temp)
+        local state = S.ghostRoomState
+        local color, tag
+        if isFreezing then
+            color = Color3.fromRGB(0, 255, 255)
+            tag = "FREEZING"
+        elseif state == "CAP_010" then
+            color = Color3.fromRGB(80, 220, 255)
+            tag = "GHOST ROOM (0.10)"
+        elseif state == "COOLING" then
+            color = Color3.fromRGB(100, 180, 255)
+            tag = "GHOST ROOM"
+        else
+            color = Color3.fromRGB(100, 180, 255)
+            tag = "COLDEST"
+        end
+        addESP("GhostRoom", zone, p, tag .. " " .. zone.Name .. " (" .. string.format("%.2f", temp) .. ")", color)
+        S.currentRoomZone = zone
+    end
+
+    local roamZone = S.roamRoomZone
+    if S.currentRoamZone and (S.currentRoamZone ~= roamZone or not S.currentRoamZone.Parent) then
+        if S.currentRoamZone ~= S.currentRoomZone then
+            removeESPSingle("GhostRoom", S.currentRoamZone)
+        end
+        S.currentRoamZone = nil
+    end
+    if roamZone and roamZone.Parent and roamZone ~= zone then
+        local rp = roamZone:IsA("BasePart") and roamZone or roamZone:FindFirstChildWhichIsA("BasePart", true)
+        if rp then
+            local rtemp = S.roamRoomTemp or 0
+            addESP("GhostRoom", roamZone, rp, "ROAMING " .. roamZone.Name .. " (" .. string.format("%.2f", rtemp) .. ")", Color3.fromRGB(255, 190, 60))
+            S.currentRoamZone = roamZone
+        end
     end
 end
 
@@ -2325,7 +2595,7 @@ S.TabAutomation:Section({Title = "Utility", Opened = false}):Button({
 
 S.SecESP = S.TabESP:Section({Title = "Visual ESP", Opened = true})
 S.SecESP:Toggle({Title = "Ghost ESP", Value = false, Callback = function(s) S.espEnabled.Ghost = s; if not s then clearESP("Ghost") else scanGhostESP() end end})
-S.SecESP:Toggle({Title = "Ghost Room ESP (Auto-Switch)", Value = false, Callback = function(s) S.espEnabled.GhostRoom = s; if not s then if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone) end; S.currentRoomZone = nil end end})
+S.SecESP:Toggle({Title = "Ghost Room ESP (Auto-Switch)", Value = false, Callback = function(s) S.espEnabled.GhostRoom = s; if not s then clearESP("GhostRoom"); S.currentRoomZone = nil; S.currentRoamZone = nil else pcall(scanGhostRoomESP) end end})
 S.SecESP:Toggle({Title = "Breaker ESP", Value = false, Callback = function(s) S.espEnabled.Breaker = s; if not s then clearESP("Breaker") else scanBreakerESP() end end})
 S.SecESP:Toggle({Title = "Cursed Object ESP", Value = false, Callback = function(s) S.espEnabled.Cursed = s; if not s then clearESP("Cursed") else scanCursedESP() end end})
 S.SecESP:Toggle({Title = "Boo-Boo Doll ESP", Value = false, Callback = function(s) S.espEnabled.BooBoo = s; if not s then clearESP("BooBoo") else scanBooBooESP() end end})
@@ -2388,13 +2658,14 @@ S.SecTP:Button({Title = "Teleport to Van", Callback = function()
     else safeNotify({Title = "Teleport", Content = "Van tidak ditemukan", Duration = 3}) end
 end})
 S.SecTP:Button({Title = "Teleport to Ghost Room", Callback = function()
-    if S.ghostRoomName then
+    local z = (S.ghostRoomZone and S.ghostRoomZone.Parent) and S.ghostRoomZone or nil
+    if not z and S.ghostRoomName then
         local map = S.Workspace:FindFirstChild("Map"); local zones = map and map:FindFirstChild("Zones")
-        local z = zones and zones:FindFirstChild(S.ghostRoomName)
-        if z then
-            local p = z:IsA("BasePart") and z or z:FindFirstChildWhichIsA("BasePart", true)
-            if p and teleportTo(p.CFrame + Vector3.new(0, 1.5, 0)) then safeNotify({Title = "Teleport", Content = "Ke " .. S.ghostRoomName, Duration = 2}); return end
-        end
+        z = zones and zones:FindFirstChild(S.ghostRoomName)
+    end
+    if z then
+        local p = z:IsA("BasePart") and z or z:FindFirstChildWhichIsA("BasePart", true)
+        if p and teleportTo(p.CFrame + Vector3.new(0, 1.5, 0)) then safeNotify({Title = "Teleport", Content = "Ke " .. (S.ghostRoomName or z.Name), Duration = 2}); return end
     end
     safeNotify({Title = "Teleport", Content = "Ghost Room tidak ditemukan", Duration = 3})
 end})
@@ -2485,12 +2756,16 @@ task.spawn(function()
         local cur = mn and mn.Value or ""
         if cur ~= "" and cur ~= S.lastMap then
             S.lastMap = cur
-            S.detectedEvidences = {}; S.uvEvidenceFired = false; S.ghostOrbEvidenceFired = false; S.ghostRoomTemp = nil; S.ghostRoomName = nil
+            S.detectedEvidences = {}; S.uvEvidenceFired = false; S.ghostOrbEvidenceFired = false
+            S.ghostRoomTemp = nil; S.ghostRoomName = nil; S.ghostRoomZone = nil
+            S.roamRoomZone = nil; S.roamRoomName = nil; S.roamRoomTemp = nil
+            S.ghostRoomState = nil; S.roomTempHistory = {}
+            S.freezingConfirmCounts = setmetatable({}, {__mode = "k"}); S.lastGhostRoomSwitch = 0
             S.hookedTools = setmetatable({}, {__mode = "k"}); S.hookedRemotes = setmetatable({}, {__mode = "k"}); S.hookedValueObjects = setmetatable({}, {__mode = "k"})
             S.cursedScanned = setmetatable({}, {__mode = "k"}); S.boobooScanned = setmetatable({}, {__mode = "k"}); S.teammateHooked = setmetatable({}, {__mode = "k"})
             S.hookedSpiritSounds = setmetatable({}, {__mode = "k"}); S.hookedButtons = setmetatable({}, {__mode = "k"}); S.debugCounts = setmetatable({}, {__mode = "k"})
             S.lastSpiritBoxEquippedTime = 0
-            if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
+            S.currentRoomZone = nil; S.currentRoamZone = nil
             S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}; S.LastStaminaScan = 0; S.LastForceStamina = 0; S.LastRemoteRetry = 0
             S.lastHuntNotify = 0; S.statusUpdateFailures = 0
             S.ghostSweeperLastFlaggedBoard = nil
