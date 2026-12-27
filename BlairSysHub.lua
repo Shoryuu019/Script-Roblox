@@ -1,4 +1,4 @@
---[[ SysHub - Blair v6.9.41 (Accurate Ghost Room Detection v7.1 - Floor 0.10/0.09) ]]
+--[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
 local S = {}
 
 S.shared = (getgenv and getgenv()) or _G
@@ -104,29 +104,6 @@ S.debugCounts = setmetatable({}, {__mode = "k"})
 S.uvEvidenceFired = false
 S.ghostOrbEvidenceFired = false
 S.lastHuntNotify = 0
-
--- ============================================================
--- GHOST ROOM DETECTION STATE (v7.1 - FLOOR 0.10 / 0.09)
--- ============================================================
--- Mekanik game:
---   * Tanpa Freezing Temperatures  -> suhu ghost room mentok di 0.10°C
---   * Dengan Freezing Temperatures -> suhu ghost room mentok di 0.09°C
--- Deteksi utama: cari zona dengan suhu <= floor (0.10 atau 0.09).
--- Fallback: zona dengan suhu >= 3°C lebih dingin dari median (sebelum floor tercapai).
-S.GHOST_ROOM_FLOOR_NO_FREEZING = 0.10   -- floor jika belum ada evidence Freezing
-S.GHOST_ROOM_FLOOR_FREEZING    = 0.09   -- floor jika evidence Freezing sudah ada
-S.GHOST_ROOM_FREEZING_EPS      = 1e-6   -- toleransi floating-point
-S.GHOST_ROOM_FALLBACK_DIFF     = 3.0    -- fallback: minimal 3°C lebih dingin dari median
-S.GHOST_ROOM_CONFIRM_COUNT     = 2      -- butuh 2x deteksi berturut-turut (fallback)
-S.GHOST_ROOM_SWITCH_COOLDOWN   = 5      -- cooldown 5 detik antar switch
-
-S.zoneTempHistory = setmetatable({}, {__mode = "k"})
-S.zoneTempMedian = 20
-S.medianHistory = {}
-S.zoneCandidateStreak = {}
-S.lastGhostRoomSwitch = 0
-S.lastGhostRoomName = nil
-S.lastGhostRoomTemp = nil
 
 S.autoFlagBombsEnabled = false
 S.ghostSweeperModule = nil
@@ -315,15 +292,10 @@ local safeNotify = (function()
     end
 end)()
 
--- ============================================================
--- FREEZING CHECK (strict 0.09)
--- ============================================================
 local function isFreezingValue(val)
     if type(val) ~= "number" then return false end
     if val <= 0 then return true end
-    -- Hanya 0.09 ke bawah yang dianggap Freezing Temperatures.
-    -- 0.10 = ghost room floor TANPA freezing evidence.
-    return val <= 0.09 + S.GHOST_ROOM_FREEZING_EPS
+    return math.floor(val * 100 + 0.5) / 100 <= 0.09
 end
 
 local function matchGhostsFromEvidences(list)
@@ -349,9 +321,6 @@ local function selectGhostInJournal(name)
     pcall(function() if S.SelectGhostRemote then S.SelectGhostRemote:FireServer(name) end end)
 end
 
--- ============================================================
--- STATUS TEXT
--- ============================================================
 local function updateAutoStatusText()
     local count = #S.detectedEvidences
     local evStr = (count > 0) and ("- " .. table.concat(S.detectedEvidences, "\n- ")) or "Belum ada bukti"
@@ -366,11 +335,6 @@ local function updateAutoStatusText()
     if S.ghostRoomTemp then
         tempStr = "\nSuhu Ghost Room: " .. string.format("%.2f", S.ghostRoomTemp) .. " C"
         if S.ghostRoomName then tempStr = tempStr .. " (" .. S.ghostRoomName .. ")" end
-        if S.ghostRoomTemp <= 0.09 + S.GHOST_ROOM_FREEZING_EPS then
-            tempStr = tempStr .. " [FREEZING FLOOR 0.09]"
-        elseif S.ghostRoomTemp <= 0.10 + S.GHOST_ROOM_FREEZING_EPS then
-            tempStr = tempStr .. " [GHOST ROOM FLOOR 0.10]"
-        end
     else
         tempStr = "\nSuhu Ghost Room: menunggu data..."
     end
@@ -415,223 +379,32 @@ local function addDetectedEvidence(name)
     refreshAutoStatusUI(true)
 end
 
--- ============================================================
--- GHOST ROOM DETECTION v7.1 (FLOOR 0.10 / 0.09)
--- ============================================================
-
--- 1. Direct ghost room detection (jika game expose)
-local function findDirectGhostRoom()
-    local rv = S.ReplicatedStorage:FindFirstChild("ReplicatedValues")
-    if rv then
-        local gv = rv:FindFirstChild("GhostRoom") or rv:FindFirstChild("GhostRoomName")
-        if gv and gv:IsA("StringValue") and gv.Value ~= "" then
-            return gv.Value
-        end
-    end
-    local map = S.Workspace:FindFirstChild("Map")
-    local zones = map and map:FindFirstChild("Zones")
-    if zones then
-        for _, z in ipairs(zones:GetChildren()) do
-            if z:GetAttribute("IsGhostRoom") == true or z:GetAttribute("GhostRoom") == true then
-                return z.Name
-            end
-            local gv = z:FindFirstChild("IsGhostRoom") or z:FindFirstChild("GhostRoom")
-            if gv and gv:IsA("BoolValue") and gv.Value then
-                return z.Name
-            end
-        end
-    end
-    return nil
-end
-
--- 2. Temperature value finder (robust)
-local function findZoneTemperatureValue(zone)
-    if not zone then return nil end
-    local v = zone:FindFirstChild("____Temperature")
-    if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then return v end
-    for _, nm in ipairs({"_____Temperature", "Temperature", "Temp", "temperature", "temp"}) do
-        v = zone:FindFirstChild(nm)
-        if v and (v:IsA("NumberValue") or v:IsA("IntValue")) then return v end
-    end
-    local attr = zone:GetAttribute("Temperature")
-    if type(attr) ~= "number" then attr = zone:GetAttribute("Temp") end
-    if type(attr) == "number" then
-        return {Value = attr, __attribute = true}
-    end
-    for _, d in ipairs(zone:GetDescendants()) do
-        if d:IsA("NumberValue") then
-            local n = (d.Name or ""):lower()
-            if n == "temperature" or n == "temp" or n == "____temperature" then
-                return d
-            end
-        end
-    end
-    return nil
-end
-
-local function getZoneTemp(zone)
-    local tv = findZoneTemperatureValue(zone)
-    if not tv then return nil end
-    if tv.__attribute then return tv.Value end
-    if typeof(tv.Value) == "number" then return tv.Value end
-    return nil
-end
-
-local function isZoneValid(zone)
-    if not zone then return false end
-    local zn = zone.Name:lower()
-    if zn == "zones" or zn == "zone" then return false end
-    if zn:find("hitbox") or zn:find("zonelist") or zn:find("exclude") then return false end
-    if zone:FindFirstChild("Exclude") then return false end
-    return true
-end
-
-local function computeMedian(t)
-    if #t == 0 then return 20 end
-    local sorted = {}
-    for i, v in ipairs(t) do sorted[i] = v end
-    table.sort(sorted)
-    local n = #sorted
-    if n % 2 == 0 then
-        local mid = n / 2
-        return (sorted[mid] + sorted[mid + 1]) / 2
-    else
-        local mid = (n + 1) / 2
-        return sorted[mid]
-    end
-end
-
--- 3. Ghost room floor berdasarkan evidence Freezing
-local function getGhostRoomFloor()
-    for _, e in ipairs(S.detectedEvidences) do
-        if string.lower(e) == "freezing temperatures" then
-            return S.GHOST_ROOM_FLOOR_FREEZING   -- 0.09
-        end
-    end
-    return S.GHOST_ROOM_FLOOR_NO_FREEZING      -- 0.10
-end
-
--- 4. Main detection
 local function updateGhostRoomTemp()
     local map = S.Workspace:FindFirstChild("Map")
     local zones = map and map:FindFirstChild("Zones")
     if not zones then return end
-
-    -- Priority 1: Direct indicator dari game
-    local directName = findDirectGhostRoom()
-    if directName then
-        local zone = zones:FindFirstChild(directName)
-        if zone then
-            local temp = getZoneTemp(zone)
-            S.ghostRoomName = directName
-            S.ghostRoomTemp = temp
-            S.lastGhostRoomName = directName
-            S.lastGhostRoomTemp = temp
-            if S.autoEvidenceDetectActive and temp and isFreezingValue(temp) then
-                addDetectedEvidence("Freezing Temperatures")
-            end
-            return
-        end
-    end
-
-    -- Priority 2: Kumpulkan semua suhu zona
-    local floor = getGhostRoomFloor()
-    local zoneTemps = {}
-    local allTemps = {}
-
+    local coldest, coldestTemp = nil, 999
     for _, z in ipairs(zones:GetChildren()) do
-        if isZoneValid(z) then
-            local temp = getZoneTemp(z)
-            if temp then
-                zoneTemps[z] = temp
-                table.insert(allTemps, temp)
+        local zn = z.Name:lower()
+        local skip = z:FindFirstChild("Exclude") or zn:find("hitbox") or zn:find("zonelist") or zn == "zones"
+        if not skip then
+            local tv = z:FindFirstChild("_____Temperature")
+            if tv and tv:IsA("NumberValue") and typeof(tv.Value) == "number" and tv.Value < coldestTemp then
+                coldestTemp = tv.Value; coldest = z
             end
         end
     end
-
-    if #allTemps == 0 then return end
-
-    -- Median stabil (median dari 5 median terakhir)
-    local med = computeMedian(allTemps)
-    if not S.medianHistory then S.medianHistory = {} end
-    table.insert(S.medianHistory, med)
-    if #S.medianHistory > 5 then table.remove(S.medianHistory, 1) end
-    local stableMedian = computeMedian(S.medianHistory)
-    S.zoneTempMedian = stableMedian
-
-    -- Cari zona yang menyentuh floor (0.10 atau 0.09)
-    local bestZone, bestTemp = nil, nil
-    for z, temp in pairs(zoneTemps) do
-        if temp <= floor + S.GHOST_ROOM_FREEZING_EPS then
-            if not bestZone or temp < bestTemp then
-                bestZone = z
-                bestTemp = temp
-            end
-        end
-    end
-
-    -- Fallback: zona yang >= 3°C lebih dingin dari median (sebelum floor tercapai)
-    if not bestZone then
-        for z, temp in pairs(zoneTemps) do
-            if (stableMedian - temp) >= S.GHOST_ROOM_FALLBACK_DIFF then
-                if not bestZone or temp < bestTemp then
-                    bestZone = z
-                    bestTemp = temp
-                end
-            end
-        end
-    end
-
-    if bestZone then
-        -- Hysteresis streak
-        S.zoneCandidateStreak[bestZone] = (S.zoneCandidateStreak[bestZone] or 0) + 1
-        for z in pairs(S.zoneCandidateStreak) do
-            if z ~= bestZone then
-                S.zoneCandidateStreak[z] = math.max(0, S.zoneCandidateStreak[z] - 1)
-            end
-        end
-
-        local streak = S.zoneCandidateStreak[bestZone] or 0
-        local atFloor = bestTemp <= floor + S.GHOST_ROOM_FREEZING_EPS
-
-        -- Update langsung jika sudah menyentuh floor; fallback butuh streak
-        local shouldUpdate = atFloor or (streak >= S.GHOST_ROOM_CONFIRM_COUNT)
-
-        -- Cooldown antar switch room
-        if shouldUpdate and S.lastGhostRoomName and S.lastGhostRoomName ~= bestZone.Name then
-            if tick() - S.lastGhostRoomSwitch < S.GHOST_ROOM_SWITCH_COOLDOWN then
-                shouldUpdate = false
-            end
-        end
-
-        if shouldUpdate then
-            if S.lastGhostRoomName ~= bestZone.Name then
-                S.lastGhostRoomSwitch = tick()
-            end
-            S.ghostRoomTemp = bestTemp
-            S.ghostRoomName = bestZone.Name
-            S.lastGhostRoomName = bestZone.Name
-            S.lastGhostRoomTemp = bestTemp
-
-            -- Fire Freezing evidence hanya jika suhu <= 0.09
-            if S.autoEvidenceDetectActive and isFreezingValue(bestTemp) then
-                addDetectedEvidence("Freezing Temperatures")
-            end
-        end
+    if coldest then
+        S.ghostRoomTemp = coldestTemp; S.ghostRoomName = coldest.Name
+        if S.autoEvidenceDetectActive and isFreezingValue(coldestTemp) then addDetectedEvidence("Freezing Temperatures") end
+    else
+        S.ghostRoomTemp = nil; S.ghostRoomName = nil
     end
 end
 
 task.spawn(function()
-    while true do
-        pcall(updateGhostRoomTemp)
-        refreshAutoStatusUI()
-        task.wait(1)
-    end
+    while true do pcall(updateGhostRoomTemp); refreshAutoStatusUI(); task.wait(1) end
 end)
-
--- ============================================================
--- REST OF ORIGINAL CODE (unchanged)
--- ============================================================
 
 local function notifyHunt(source)
     if not S.huntNotifyEnabled then return end
@@ -1565,7 +1338,7 @@ local function disablePromptWatcher()
 end
 
 -- ============================================================
--- INFINITE STAMINA + SPRINT BOOST v6.5
+-- INFINITE STAMINA + SPRINT BOOST v6.5 (StaminaController Hook)
 -- ============================================================
 S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}
 S.LastStaminaScan = 0
@@ -2294,46 +2067,37 @@ local function scanGhostESP()
     end
 end
 
--- ============================================================
--- GHOST ROOM ESP (v7.1 - uses accurate floor detection)
--- ============================================================
 S.currentRoomZone = nil
 local function scanGhostRoomESP()
     if not S.espEnabled.GhostRoom then
         if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
         return
     end
-
-    local roomName = S.ghostRoomName
-    local roomTemp = S.ghostRoomTemp
-
-    if not roomName or not roomTemp then
-        if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
-        return
-    end
-
     local map = S.Workspace:FindFirstChild("Map")
     local zones = map and map:FindFirstChild("Zones")
-    local zone = zones and zones:FindFirstChild(roomName)
-
-    if not zone then
+    if not zones then return end
+    local coldest, coldestTemp = nil, 999
+    for _, z in ipairs(zones:GetChildren()) do
+        local zn = z.Name:lower()
+        local skip = z:FindFirstChild("Exclude") or zn:find("hitbox") or zn:find("zonelist") or zn == "zones"
+        if not skip then
+            local tv = z:FindFirstChild("_____Temperature")
+            if tv and tv:IsA("NumberValue") and typeof(tv.Value) == "number" and tv.Value < coldestTemp then coldestTemp = tv.Value; coldest = z end
+        end
+    end
+    if not coldest then
         if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
         return
     end
-
-    if S.currentRoomZone and S.currentRoomZone ~= zone then
-        removeESPSingle("GhostRoom", S.currentRoomZone)
-        S.currentRoomZone = nil
-    end
+    if S.currentRoomZone and S.currentRoomZone ~= coldest then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
     if S.currentRoomZone and not S.currentRoomZone.Parent then S.currentRoomZone = nil end
-
-    local p = zone:IsA("BasePart") and zone or zone:FindFirstChildWhichIsA("BasePart", true)
+    local p = coldest:IsA("BasePart") and coldest or coldest:FindFirstChildWhichIsA("BasePart", true)
     if p then
-        local isFreezing = isFreezingValue(roomTemp)
+        local isFreezing = isFreezingValue(coldestTemp)
         local color = isFreezing and Color3.fromRGB(0, 255, 255) or Color3.fromRGB(100, 180, 255)
-        local tag = isFreezing and "FREEZING 0.09" or "GHOST ROOM 0.10"
-        addESP("GhostRoom", zone, p, tag .. " " .. zone.Name .. " (" .. string.format("%.2f", roomTemp) .. ")", color)
-        S.currentRoomZone = zone
+        local tag = isFreezing and "FREEZING" or "COLDEST"
+        addESP("GhostRoom", coldest, p, tag .. " " .. coldest.Name .. " (" .. string.format("%.2f", coldestTemp) .. ")", color)
+        S.currentRoomZone = coldest
     end
 end
 
@@ -2613,10 +2377,130 @@ S.walkSpeedSlider = S.SecMove:Slider({
         v = tonumber(v); if not v then return end
         S.targetWalkSpeed = v
         local char = S.LocalPlayer.Character; local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and S.customWalkSpeedEnabled then hum.WalkSpeed = v end
+        if S.customWalkSpeedEnabled and hum then hum.WalkSpeed = v end
     end;
 })
 
+S.SecTP = S.TabMovement:Section({Title = "Quick Teleports", Opened = true})
+S.SecTP:Button({Title = "Teleport to Van", Callback = function()
+    local cf = findVanCFrame()
+    if cf and teleportTo(cf) then safeNotify({Title = "Teleport", Content = "Ke Van", Duration = 2})
+    else safeNotify({Title = "Teleport", Content = "Van tidak ditemukan", Duration = 3}) end
+end})
+S.SecTP:Button({Title = "Teleport to Ghost Room", Callback = function()
+    if S.ghostRoomName then
+        local map = S.Workspace:FindFirstChild("Map"); local zones = map and map:FindFirstChild("Zones")
+        local z = zones and zones:FindFirstChild(S.ghostRoomName)
+        if z then
+            local p = z:IsA("BasePart") and z or z:FindFirstChildWhichIsA("BasePart", true)
+            if p and teleportTo(p.CFrame + Vector3.new(0, 1.5, 0)) then safeNotify({Title = "Teleport", Content = "Ke " .. S.ghostRoomName, Duration = 2}); return end
+        end
+    end
+    safeNotify({Title = "Teleport", Content = "Ghost Room tidak ditemukan", Duration = 3})
+end})
+S.SecTP:Button({Title = "Teleport to Breaker", Callback = function()
+    local cf = findGeneratorCFrame()
+    if cf and teleportTo(cf) then safeNotify({Title = "Teleport", Content = "Ke Breaker", Duration = 2})
+    else safeNotify({Title = "Teleport", Content = "Breaker tidak ditemukan", Duration = 3}) end
+end})
+
+-- === TAB ARCADE ===
+S.SecArcade = S.TabArcade:Section({Title = "Ghostsweeper", Opened = true})
+
+S.SecArcade:Toggle({
+    Title = "Auto-Flag Bom";
+    Description = "Otomatis menandai semua bom saat arkade dimulai";
+    Value = false;
+    Callback = function(s)
+        S.autoFlagBombsEnabled = s
+        if s then
+            local ok = installGhostSweeperHook()
+            if not ok then
+                safeNotify({Title = "Ghostsweeper", Content = "Gagal hook module. Pastikan di lobby Blair.", Duration = 5})
+                S.autoFlagBombsEnabled = false
+                return
+            end
+            if S.ghostSweeperLatestBoard and S.ghostSweeperLatestBoard.Placed and S.ghostSweeperLatestBoard ~= S.ghostSweeperLastFlaggedBoard then
+                local count = applyGhostFlagsToBoard(S.ghostSweeperLatestBoard)
+                if count > 0 then
+                    S.ghostSweeperLastFlaggedBoard = S.ghostSweeperLatestBoard
+                    safeNotify({Title = "Ghostsweeper", Content = count .. " bom di-flag!", Duration = 3})
+                end
+            end
+            safeNotify({Title = "Ghostsweeper", Content = "Auto-Flag ON. Mulai arcade!", Duration = 4})
+        else
+            S.ghostSweeperLastFlaggedBoard = nil
+            safeNotify({Title = "Ghostsweeper", Content = "Auto-Flag OFF", Duration = 2})
+        end
+    end;
+})
+
+S.SecArcade:Button({
+    Title = "Manual Flag Sekarang";
+    Description = "Flag semua bom di board yang aktif (jika ada)";
+    Callback = function()
+        if not S.autoFlagBombsEnabled then
+            safeNotify({Title = "Ghostsweeper", Content = "Aktifkan Auto-Flag dulu.", Duration = 3})
+            return
+        end
+        if not S.ghostSweeperLatestBoard then
+            safeNotify({Title = "Ghostsweeper", Content = "Belum ada board terdeteksi. Klik 1 tile dulu.", Duration = 4})
+            return
+        end
+        if not S.ghostSweeperLatestBoard.Placed then
+            safeNotify({Title = "Ghostsweeper", Content = "Board belum di-place. Klik 1 tile dulu.", Duration = 4})
+            return
+        end
+        local count = applyGhostFlagsToBoard(S.ghostSweeperLatestBoard)
+        if count > 0 then
+            S.ghostSweeperLastFlaggedBoard = S.ghostSweeperLatestBoard
+            safeNotify({Title = "Ghostsweeper", Content = count .. " bom di-flag!", Duration = 3})
+        else
+            safeNotify({Title = "Ghostsweeper", Content = "Gagal flag. Coba lagi.", Duration = 3})
+        end
+    end;
+})
+
+task.spawn(function()
+    while true do
+        task.wait(0.3)
+        if S.autoFlagBombsEnabled and S.ghostSweeperLatestBoard
+           and S.ghostSweeperLatestBoard.Placed
+           and S.ghostSweeperLatestBoard ~= S.ghostSweeperLastFlaggedBoard then
+            local ok, count = pcall(applyGhostFlagsToBoard, S.ghostSweeperLatestBoard)
+            if ok and count > 0 then
+                S.ghostSweeperLastFlaggedBoard = S.ghostSweeperLatestBoard
+                safeNotify({Title = "Ghostsweeper", Content = count .. " bom berhasil di-flag!", Duration = 3})
+            end
+        end
+    end
+end)
+
+-- === MAP CHANGE CLEANUP ===
+S.lastMap = ""
+task.spawn(function()
+    while true do
+        local mn = S.ReplicatedStorage:FindFirstChild("ReplicatedValues")
+        mn = mn and mn:FindFirstChild("MapName")
+        local cur = mn and mn.Value or ""
+        if cur ~= "" and cur ~= S.lastMap then
+            S.lastMap = cur
+            S.detectedEvidences = {}; S.uvEvidenceFired = false; S.ghostOrbEvidenceFired = false; S.ghostRoomTemp = nil; S.ghostRoomName = nil
+            S.hookedTools = setmetatable({}, {__mode = "k"}); S.hookedRemotes = setmetatable({}, {__mode = "k"}); S.hookedValueObjects = setmetatable({}, {__mode = "k"})
+            S.cursedScanned = setmetatable({}, {__mode = "k"}); S.boobooScanned = setmetatable({}, {__mode = "k"}); S.teammateHooked = setmetatable({}, {__mode = "k"})
+            S.hookedSpiritSounds = setmetatable({}, {__mode = "k"}); S.hookedButtons = setmetatable({}, {__mode = "k"}); S.debugCounts = setmetatable({}, {__mode = "k"})
+            S.lastSpiritBoxEquippedTime = 0
+            if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
+            S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}; S.LastStaminaScan = 0; S.LastForceStamina = 0; S.LastRemoteRetry = 0
+            S.lastHuntNotify = 0; S.statusUpdateFailures = 0
+            S.ghostSweeperLastFlaggedBoard = nil
+            for tag in pairs(S.espTrackers) do clearESP(tag) end
+            refreshAutoStatusUI(true)
+        end
+        task.wait(3)
+    end
+end)
+
 refreshAutoStatusUI(true)
-safeNotify({Title = "SysHub", Content = "Blair Assistant v6.9.41 (Accurate Ghost Room)!", Duration = 5})
-print("[SysHub v6.9.41] Loaded")
+safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
+print("[SysHub v6.9.37] Loaded")
