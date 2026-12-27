@@ -1,4 +1,4 @@
---[[ SysHub - Blair v6.9.39 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
+--[[ SysHub - Blair v6.9.40 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Ghost Room Fix (4-underscore + Difficulty Threshold) ]]
 local S = {}
 
 S.shared = (getgenv and getgenv()) or _G
@@ -379,26 +379,99 @@ local function addDetectedEvidence(name)
     refreshAutoStatusUI(true)
 end
 
+-- ============================================================
+-- GHOST ROOM DETECTION (FIXED v6.9.40)
+-- ============================================================
+-- Ambil threshold suhu sesuai Difficulty. Ghost Room dianggap valid jika
+-- suhu zona < threshold. HARD/NIGHTMARE ~3.8C, MEDIUM/EASY ~18.9C.
+function S.getTemperatureThreshold()
+    local map = S.Workspace:FindFirstChild("Map")
+    if not map then return 18.9 end
+    local van = map:FindFirstChild("Van")
+    if not van then return 18.9 end
+    local timerModel = van:FindFirstChild("TimerModel")
+    local monitor = timerModel and timerModel:FindFirstChild("Monitor")
+    local surfaceGui = monitor and monitor:FindFirstChild("SurfaceGui")
+    local diffLabel = surfaceGui and surfaceGui:FindFirstChild("Difficulty")
+    if not diffLabel or not diffLabel:IsA("TextLabel") then return 18.9 end
+    local diff = (diffLabel.Text or ""):upper()
+    if diff:find("NIGHTMARE") or diff:find("HARD") then
+        return 3.8
+    elseif diff:find("MEDIUM") or diff:find("EASY") then
+        return 18.9
+    end
+    return 18.9
+end
+
+-- Cari NumberValue suhu pada zona. Prioritas nama resmi 4-underscore,
+-- fallback ke 5-underscore / nama lain yang mengandung "temp".
+local function findZoneTemperatureValue(zone)
+    if not zone then return nil end
+    local candidates = {
+        "____Temperature",       -- NAMA RESMI (4 garis bawah)
+        "_____Temperature",      -- fallback lama (5 garis bawah)
+        "Temperature",
+        "Temp",
+    }
+    for _, nm in ipairs(candidates) do
+        local v = zone:FindFirstChild(nm)
+        if v and v:IsA("NumberValue") and typeof(v.Value) == "number" then
+            return v
+        end
+    end
+    -- Fallback terakhir: scan descendant pertama yang NumberValue + nama mengandung "temp"
+    for _, d in ipairs(zone:GetDescendants()) do
+        if d:IsA("NumberValue") then
+            local n = (d.Name or ""):lower()
+            if n:find("temp") then
+                return d
+            end
+        end
+    end
+    return nil
+end
+
+-- Cek apakah zona valid (bukan hitbox/zonelist/exclude)
+local function isZoneValid(zone)
+    if not zone then return false end
+    local zn = zone.Name:lower()
+    if zn == "zones" then return false end
+    if zn:find("hitbox") or zn:find("zonelist") then return false end
+    if zone:FindFirstChild("Exclude") then return false end
+    return true
+end
+
 local function updateGhostRoomTemp()
     local map = S.Workspace:FindFirstChild("Map")
     local zones = map and map:FindFirstChild("Zones")
     if not zones then return end
+
+    local threshold = S.getTemperatureThreshold()
     local coldest, coldestTemp = nil, 999
+
     for _, z in ipairs(zones:GetChildren()) do
-        local zn = z.Name:lower()
-        local skip = z:FindFirstChild("Exclude") or zn:find("hitbox") or zn:find("zonelist") or zn == "zones"
-        if not skip then
-            local tv = z:FindFirstChild("_____Temperature")
-            if tv and tv:IsA("NumberValue") and typeof(tv.Value) == "number" and tv.Value < coldestTemp then
-                coldestTemp = tv.Value; coldest = z
+        if isZoneValid(z) then
+            local tv = findZoneTemperatureValue(z)
+            if tv then
+                local temp = tv.Value
+                -- Hanya zona di bawah threshold yang dianggap kandidat Ghost Room
+                if temp < threshold and temp < coldestTemp then
+                    coldestTemp = temp
+                    coldest = z
+                end
             end
         end
     end
+
     if coldest then
-        S.ghostRoomTemp = coldestTemp; S.ghostRoomName = coldest.Name
-        if S.autoEvidenceDetectActive and isFreezingValue(coldestTemp) then addDetectedEvidence("Freezing Temperatures") end
+        S.ghostRoomTemp = coldestTemp
+        S.ghostRoomName = coldest.Name
+        if S.autoEvidenceDetectActive and isFreezingValue(coldestTemp) then
+            addDetectedEvidence("Freezing Temperatures")
+        end
     else
-        S.ghostRoomTemp = nil; S.ghostRoomName = nil
+        S.ghostRoomTemp = nil
+        S.ghostRoomName = nil
     end
 end
 
@@ -2067,6 +2140,9 @@ local function scanGhostESP()
     end
 end
 
+-- ============================================================
+-- GHOST ROOM ESP (FIXED v6.9.40 - 4 underscore + threshold)
+-- ============================================================
 S.currentRoomZone = nil
 local function scanGhostRoomESP()
     if not S.espEnabled.GhostRoom then
@@ -2076,21 +2152,34 @@ local function scanGhostRoomESP()
     local map = S.Workspace:FindFirstChild("Map")
     local zones = map and map:FindFirstChild("Zones")
     if not zones then return end
+
+    local threshold = S.getTemperatureThreshold()
     local coldest, coldestTemp = nil, 999
+
     for _, z in ipairs(zones:GetChildren()) do
-        local zn = z.Name:lower()
-        local skip = z:FindFirstChild("Exclude") or zn:find("hitbox") or zn:find("zonelist") or zn == "zones"
-        if not skip then
-            local tv = z:FindFirstChild("_____Temperature")
-            if tv and tv:IsA("NumberValue") and typeof(tv.Value) == "number" and tv.Value < coldestTemp then coldestTemp = tv.Value; coldest = z end
+        if isZoneValid(z) then
+            local tv = findZoneTemperatureValue(z)
+            if tv then
+                local temp = tv.Value
+                if temp < threshold and temp < coldestTemp then
+                    coldestTemp = temp
+                    coldest = z
+                end
+            end
         end
     end
+
     if not coldest then
         if S.currentRoomZone then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
         return
     end
-    if S.currentRoomZone and S.currentRoomZone ~= coldest then removeESPSingle("GhostRoom", S.currentRoomZone); S.currentRoomZone = nil end
+
+    if S.currentRoomZone and S.currentRoomZone ~= coldest then
+        removeESPSingle("GhostRoom", S.currentRoomZone)
+        S.currentRoomZone = nil
+    end
     if S.currentRoomZone and not S.currentRoomZone.Parent then S.currentRoomZone = nil end
+
     local p = coldest:IsA("BasePart") and coldest or coldest:FindFirstChildWhichIsA("BasePart", true)
     if p then
         local isFreezing = isFreezingValue(coldestTemp)
@@ -2502,5 +2591,5 @@ task.spawn(function()
 end)
 
 refreshAutoStatusUI(true)
-safeNotify({Title = "SysHub", Content = "Blair Assistant!", Duration = 5})
-print("[SysHub v6.9.39] Loaded")
+safeNotify({Title = "SysHub", Content = "Blair Assistant v6.9.40!", Duration = 5})
+print("[SysHub v6.9.40] Loaded")
