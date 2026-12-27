@@ -347,9 +347,9 @@ local function updateAutoStatusText()
         elseif S.ghostRoomState == "CAP_010" then
             stateTag = " [Mentok 0.10 / Non-Freezing]"
         elseif S.ghostRoomState == "COOLING" then
-            stateTag = " [Menurun]"
-        elseif S.ghostRoomState == "COLDEST" then
-            stateTag = " [Terdingin]"
+            stateTag = " [Ghost Room Aktif]"
+        elseif S.ghostRoomState == "SCANNING" then
+            stateTag = " [Mencari / Belum Turun]"
         end
         tempStr = "\nSuhu Ghost Room: " .. string.format("%.2f", S.ghostRoomTemp) .. " C"
         if S.ghostRoomName then tempStr = tempStr .. " (" .. S.ghostRoomName .. ")" end
@@ -401,14 +401,19 @@ local function addDetectedEvidence(name)
     refreshAutoStatusUI(true)
 end
 
-function S._isExcludedZone(z)
-    if not z then return true end
-    local zn = z.Name:lower()
-    if z:FindFirstChild("Exclude") then return true end
-    local okAttr, attrEx = pcall(function() return z:GetAttribute("Exclude") end)
-    if okAttr and attrEx == true then return true end
-    if zn:find("hitbox", 1, true) or zn:find("zonelist", 1, true) or zn == "zones" then return true end
-    if zn == "outside" or zn == "exterior" or zn == "van" or zn == "truck" or zn == "lobby" then return true end
+function S._isExcludedZone(z, zonesRoot)
+    local p = z
+    local depth = 0
+    while p and p ~= zonesRoot and depth < 8 do
+        local zn = p.Name:lower()
+        if p:FindFirstChild("Exclude") then return true end
+        local okAttr, attrEx = pcall(function() return p:GetAttribute("Exclude") end)
+        if okAttr and attrEx == true then return true end
+        if zn:find("hitbox", 1, true) or zn:find("zonelist", 1, true) or zn == "zones" then return true end
+        if zn == "outside" or zn == "exterior" or zn == "van" or zn == "truck" or zn == "lobby" then return true end
+        p = p.Parent
+        depth = depth + 1
+    end
     return false
 end
 
@@ -440,11 +445,11 @@ local function updateGhostRoomTemp()
     local allTemps = {}
     local maxTemp = -999
 
-    for _, z in ipairs(zones:GetChildren()) do
-        if not S._isExcludedZone(z) then
-            local tv = z:FindFirstChild("_____Temperature")
-            if tv and (tv:IsA("NumberValue") or tv:IsA("IntValue")) and typeof(tv.Value) == "number" then
-                local temp = tv.Value
+    for _, desc in ipairs(zones:GetDescendants()) do
+        if desc.Name == "_____Temperature" and (desc:IsA("NumberValue") or desc:IsA("IntValue")) and typeof(desc.Value) == "number" then
+            local z = desc.Parent
+            if z and z ~= zones and not activeSet[z] and not S._isExcludedZone(z, zones) then
+                local temp = desc.Value
                 if temp > -100 and temp < 100 then
                     activeSet[z] = true
                     if temp > maxTemp then maxTemp = temp end
@@ -452,14 +457,14 @@ local function updateGhostRoomTemp()
 
                     local hist = S.roomTempHistory[z]
                     if not hist then
-                        hist = { samples = {}, wasAboveFreezing = (temp > 0.10) }
+                        hist = { samples = {}, wasAboveFreezing = (temp > 0.10), abandoned = false }
                         S.roomTempHistory[z] = hist
                     end
                     if temp > 0.10 then hist.wasAboveFreezing = true end
 
                     local samples = hist.samples
                     table.insert(samples, { t = now, temp = temp })
-                    while #samples > 1 and (now - samples[1].t) > 10 do
+                    while #samples > 1 and (now - samples[1].t) > 45 do
                         table.remove(samples, 1)
                     end
 
@@ -491,38 +496,60 @@ local function updateGhostRoomTemp()
         return
     end
 
-    local allRates = {}
+    local allRatesShort, allRatesMed, allRatesLong = {}, {}, {}
     for _, r in ipairs(validRooms) do
         local samples = r.hist.samples
-        local medRef = S._getTempRefSample(samples, now - 6)
-        local shortRef = S._getTempRefSample(samples, now - 2.5)
-        local dtMed = now - medRef.t
-        local dtShort = now - shortRef.t
-        r.dtMed = dtMed
-        r.dtShort = dtShort
-        r.rateMed = (dtMed >= 1.2) and ((r.temp - medRef.temp) / dtMed) or 0
-        r.rateShort = (dtShort >= 0.8) and ((r.temp - shortRef.temp) / dtShort) or 0
+        local shortRef = S._getTempRefSample(samples, now - 3)
+        local medRef = S._getTempRefSample(samples, now - 10)
+        local longRef = S._getTempRefSample(samples, now - 30)
 
-        local rMin, rMax = r.temp, r.temp
-        for _, s in ipairs(samples) do
-            if s.temp < rMin then rMin = s.temp end
-            if s.temp > rMax then rMax = s.temp end
+        r.dtShort = now - shortRef.t
+        r.dtMed = now - medRef.t
+        r.dtLong = now - longRef.t
+        r.shortRefTemp = shortRef.temp
+        r.medRefTemp = medRef.temp
+        r.longRefTemp = longRef.temp
+
+        r.rateShort = (r.dtShort >= 0.8) and ((r.temp - shortRef.temp) / r.dtShort) or 0
+        r.rateMed = (r.dtMed >= 1.5) and ((r.temp - medRef.temp) / r.dtMed) or 0
+        r.rateLong = (r.dtLong >= 4.0) and ((r.temp - longRef.temp) / r.dtLong) or 0
+
+        local rMin10, rMax10 = r.temp, r.temp
+        for i = #samples, 1, -1 do
+            local s = samples[i]
+            if (now - s.t) > 10 then break end
+            if s.temp < rMin10 then rMin10 = s.temp end
+            if s.temp > rMax10 then rMax10 = s.temp end
         end
-        r.recentMin = rMin
-        r.recentMax = rMax
-        r.warmRise = r.temp - rMin
-        r.coolDrop = rMax - r.temp
-        table.insert(allRates, r.rateMed)
+        r.warmRise10 = r.temp - rMin10
+        r.coolDrop10 = rMax10 - r.temp
+
+        table.insert(allRatesShort, r.rateShort)
+        table.insert(allRatesMed, r.rateMed)
+        table.insert(allRatesLong, r.rateLong)
     end
 
-    table.sort(allRates)
-    local medianRate = allRates[math.ceil(#allRates / 2)]
-    for _, r in ipairs(validRooms) do
-        r.relRate = r.rateMed - medianRate
-        r.relRateShort = r.rateShort - medianRate
-    end
+    table.sort(allRatesShort)
+    table.sort(allRatesMed)
+    table.sort(allRatesLong)
+    local medianRateShort = allRatesShort[math.ceil(#allRatesShort / 2)]
+    local medianRateMed = allRatesMed[math.ceil(#allRatesMed / 2)]
+    local medianRateLong = allRatesLong[math.ceil(#allRatesLong / 2)]
 
     for _, r in ipairs(validRooms) do
+        r.relRateShort = r.rateShort - medianRateShort
+        r.relRateMed = r.rateMed - medianRateMed
+        r.relRateLong = r.rateLong - medianRateLong
+        r.relDrop10 = (r.temp - r.medRefTemp) - (medianRateMed * r.dtMed)
+        r.relDrop30 = (r.temp - r.longRefTemp) - (medianRateLong * r.dtLong)
+        r.ambientDiff = ambientTemp - r.temp
+    end
+
+    local byZone = {}
+    local best = nil
+    for _, r in ipairs(validRooms) do
+        byZone[r.zone] = r
+
         if isFreezingValue(r.temp) then
             local confirmed = (r.temp < -0.005) or (r.temp > 0.005) or r.hist.wasAboveFreezing
             if not confirmed then
@@ -541,67 +568,62 @@ local function updateGhostRoomTemp()
             S.freezingConfirmCounts[r.zone] = 0
             r.freezingConfirmed = false
         end
-    end
 
-    local byZone = {}
-    local coldest = validRooms[1]
-    for _, r in ipairs(validRooms) do
-        byZone[r.zone] = r
-        if r.temp < coldest.temp then
-            coldest = r
+        r.isWarming = (r.warmRise10 >= 0.35 and r.rateShort > 0.02 and r.rateMed > 0.015)
+        if r.isWarming then
+            r.hist.abandoned = true
+        elseif r.hist.abandoned and r.relRateMed <= -0.03 and r.coolDrop10 >= 0.30 then
+            r.hist.abandoned = false
+        end
+
+        local uninitZero = (math.abs(r.temp) <= 0.005 and not r.freezingConfirmed)
+        local isCoolingFast = (r.dtMed >= 3.0 and r.relDrop10 <= -0.35 and r.relRateMed <= -0.04 and r.relRateShort <= -0.015 and r.warmRise10 < 0.20)
+        local isCoolingSteady = (r.dtLong >= 12.0 and r.relDrop30 <= -0.55 and r.relRateLong <= -0.025 and r.relRateMed <= -0.015 and r.warmRise10 < 0.20)
+        r.isActivelyCooling = (isCoolingFast or isCoolingSteady) and not r.isWarming
+
+        if not uninitZero and not r.isWarming and not r.hist.abandoned and isFreezingValue(r.temp) and r.freezingConfirmed and r.warmRise10 < 0.30 then
+            r.tier = 4
+            r.score = -r.temp
+        elseif not uninitZero and not r.isWarming and not r.hist.abandoned and r.temp <= 0.15 and r.warmRise10 < 0.25 then
+            r.tier = 3
+            r.score = -r.temp
+        elseif r.isActivelyCooling then
+            r.tier = 2
+            r.score = (-r.relDrop30) * 2.0 + (-r.relRateMed) * 15.0 + math.max(0, r.ambientDiff) * 0.5
+        elseif not uninitZero and not r.isWarming and not r.hist.abandoned and r.ambientDiff >= 1.2 then
+            r.tier = 1
+            r.score = r.ambientDiff
+        else
+            r.tier = 0
+            r.score = uninitZero and -999 or r.ambientDiff
+        end
+
+        if not best or r.tier > best.tier or (r.tier == best.tier and r.score > best.score) then
+            best = r
         end
     end
 
     local curEntry = S.ghostRoomZone and byZone[S.ghostRoomZone] or nil
-    local bestOtherFloor = nil
-    local bestOtherCooling = nil
-
-    for _, r in ipairs(validRooms) do
-        if not curEntry or r.zone ~= curEntry.zone then
-            local uninitZero = (math.abs(r.temp) <= 0.005 and not r.freezingConfirmed)
-            if not uninitZero and r.temp <= 0.15 and r.warmRise < 0.25 then
-                if not bestOtherFloor or r.temp < bestOtherFloor.temp then
-                    bestOtherFloor = r
-                end
-            end
-            if r.dtMed >= 2.0 and r.coolDrop >= 0.55 and r.relRate <= -0.10 and r.relRateShort <= -0.04 then
-                if not bestOtherCooling or r.relRate < bestOtherCooling.relRate then
-                    bestOtherCooling = r
-                end
-            end
-        end
-    end
-
     local chosen = curEntry
     if not curEntry then
-        if bestOtherFloor then
-            chosen = bestOtherFloor
-        elseif bestOtherCooling and bestOtherCooling.temp < coldest.temp + 1.5 then
-            chosen = bestOtherCooling
-        else
-            chosen = coldest
-        end
+        chosen = best
         S.lastGhostRoomSwitch = now
-    else
-        local curAtFloor = (curEntry.temp <= 0.15 and curEntry.warmRise < 0.25)
-        local curActivelyCooling = (curEntry.dtMed >= 2.0 and curEntry.relRate <= -0.08 and curEntry.relRateShort <= -0.03)
-        local curWarming = (curEntry.warmRise >= 0.40 and curEntry.rateShort > 0.03 and curEntry.rateMed > 0.02)
-
-        if bestOtherFloor and (
-            curWarming
-            or curEntry.temp > bestOtherFloor.temp + 0.30
-            or (isFreezingValue(bestOtherFloor.temp) and bestOtherFloor.freezingConfirmed and not isFreezingValue(curEntry.temp))
-        ) then
-            chosen = bestOtherFloor
-            S.lastGhostRoomSwitch = now
-        elseif curWarming and bestOtherCooling and bestOtherCooling.coolDrop >= 0.80 and (now - (S.lastGhostRoomSwitch or 0)) >= 3.0 then
-            chosen = bestOtherCooling
-            S.lastGhostRoomSwitch = now
-        elseif coldest.zone ~= curEntry.zone and not curAtFloor and not curActivelyCooling then
-            local coldestWarming = (coldest.warmRise >= 0.35 and coldest.rateMed > 0.02)
-            local coldestUninitZero = (math.abs(coldest.temp) <= 0.005 and not coldest.freezingConfirmed)
-            if not coldestUninitZero and not coldestWarming and coldest.temp < curEntry.temp - 0.45 and coldest.rateShort <= curEntry.rateShort + 0.06 then
-                chosen = coldest
+    elseif best and best.zone ~= curEntry.zone then
+        local sinceSwitch = now - (S.lastGhostRoomSwitch or 0)
+        if best.tier > curEntry.tier then
+            if best.tier >= 3 or curEntry.tier == 0 or curEntry.isWarming or curEntry.hist.abandoned or (curEntry.tier == 1 and best.tier == 2) or sinceSwitch >= 3.0 then
+                chosen = best
+                S.lastGhostRoomSwitch = now
+            end
+        elseif best.tier == curEntry.tier then
+            if best.tier >= 3 and best.temp < curEntry.temp - 0.30 then
+                chosen = best
+                S.lastGhostRoomSwitch = now
+            elseif best.tier == 2 and best.score > curEntry.score + 1.5 and sinceSwitch >= 3.0 then
+                chosen = best
+                S.lastGhostRoomSwitch = now
+            elseif best.tier <= 1 and best.score > curEntry.score + 0.50 and sinceSwitch >= 2.0 then
+                chosen = best
                 S.lastGhostRoomSwitch = now
             end
         end
@@ -611,23 +633,21 @@ local function updateGhostRoomTemp()
     S.ghostRoomTemp = chosen.temp
     S.ghostRoomName = chosen.zone.Name
 
-    if isFreezingValue(chosen.temp) then
+    if isFreezingValue(chosen.temp) and chosen.freezingConfirmed then
         S.ghostRoomState = "FREEZING"
-    elseif math.floor(chosen.temp * 100 + 0.5) <= 12 then
+    elseif math.floor(chosen.temp * 100 + 0.5) <= 12 and not (math.abs(chosen.temp) <= 0.005 and not chosen.freezingConfirmed) then
         S.ghostRoomState = "CAP_010"
-    elseif (chosen.dtMed >= 1.5 and chosen.relRate <= -0.08) or (chosen.coolDrop >= 0.6 and chosen.temp < ambientTemp - 0.5) then
+    elseif chosen.isActivelyCooling or (chosen.ambientDiff >= 1.2 and not chosen.isWarming) then
         S.ghostRoomState = "COOLING"
     else
-        S.ghostRoomState = "COLDEST"
+        S.ghostRoomState = "SCANNING"
     end
 
     local roamCandidate = nil
     for _, r in ipairs(validRooms) do
-        if r.zone ~= chosen.zone then
-            if r.dtMed >= 1.5 and r.coolDrop >= 0.55 and r.relRate <= -0.10 and r.relRateShort <= -0.04 then
-                if not roamCandidate or r.relRate < roamCandidate.relRate then
-                    roamCandidate = r
-                end
+        if r.zone ~= chosen.zone and r.isActivelyCooling then
+            if not roamCandidate or r.score > roamCandidate.score then
+                roamCandidate = r
             end
         end
     end
@@ -2337,7 +2357,7 @@ local function scanGhostRoomESP()
         local isFreezing = isFreezingValue(temp)
         local state = S.ghostRoomState
         local color, tag
-        if isFreezing then
+        if state == "FREEZING" or isFreezing then
             color = Color3.fromRGB(0, 255, 255)
             tag = "FREEZING"
         elseif state == "CAP_010" then
@@ -2347,8 +2367,8 @@ local function scanGhostRoomESP()
             color = Color3.fromRGB(100, 180, 255)
             tag = "GHOST ROOM"
         else
-            color = Color3.fromRGB(100, 180, 255)
-            tag = "COLDEST"
+            color = Color3.fromRGB(160, 180, 200)
+            tag = "SCANNING"
         end
         addESP("GhostRoom", zone, p, tag .. " " .. zone.Name .. " (" .. string.format("%.2f", temp) .. ")", color)
         S.currentRoomZone = zone
@@ -2661,7 +2681,7 @@ S.SecTP:Button({Title = "Teleport to Ghost Room", Callback = function()
     local z = (S.ghostRoomZone and S.ghostRoomZone.Parent) and S.ghostRoomZone or nil
     if not z and S.ghostRoomName then
         local map = S.Workspace:FindFirstChild("Map"); local zones = map and map:FindFirstChild("Zones")
-        z = zones and zones:FindFirstChild(S.ghostRoomName)
+        z = zones and zones:FindFirstChild(S.ghostRoomName, true)
     end
     if z then
         local p = z:IsA("BasePart") and z or z:FindFirstChildWhichIsA("BasePart", true)
