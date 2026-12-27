@@ -348,6 +348,8 @@ local function updateAutoStatusText()
             stateTag = " [Mentok 0.10 / Non-Freezing]"
         elseif S.ghostRoomState == "COOLING" then
             stateTag = " [Ghost Room Aktif]"
+        elseif S.ghostRoomState == "CONFIRMED" then
+            stateTag = " [Terkonfirmasi]"
         elseif S.ghostRoomState == "SCANNING" then
             stateTag = " [Mencari / Belum Turun]"
         end
@@ -429,6 +431,54 @@ function S._getTempRefSample(samples, targetTime)
     return best
 end
 
+function S._pointInZone(zone, pos)
+    if not zone or not pos then return false end
+    local parts = {}
+    if zone:IsA("BasePart") then
+        table.insert(parts, zone)
+    else
+        for _, d in ipairs(zone:GetDescendants()) do
+            if d:IsA("BasePart") then
+                table.insert(parts, d)
+            end
+        end
+    end
+    for _, part in ipairs(parts) do
+        local lp = part.CFrame:PointToObjectSpace(pos)
+        local hs = part.Size * 0.5
+        if math.abs(lp.X) <= hs.X + 1.5 and math.abs(lp.Y) <= hs.Y + 2.5 and math.abs(lp.Z) <= hs.Z + 1.5 then
+            return true
+        end
+    end
+    return false
+end
+
+function S._findOrbZone(validRooms)
+    local map = S.Workspace:FindFirstChild("Map")
+    local orbs = map and map:FindFirstChild("Orbs")
+    if not orbs then return nil end
+    local orbPos = nil
+    for _, d in ipairs(orbs:GetDescendants()) do
+        if d:IsA("ParticleEmitter") and d.Enabled then
+            local p = d.Parent
+            if p and p:IsA("Attachment") then
+                orbPos = p.WorldPosition; break
+            elseif p and p:IsA("BasePart") then
+                orbPos = p.Position; break
+            end
+        elseif d:IsA("BasePart") and d.Transparency < 1 then
+            orbPos = d.Position; break
+        end
+    end
+    if not orbPos then return nil end
+    for _, r in ipairs(validRooms) do
+        if S._pointInZone(r.zone, orbPos) then
+            return r
+        end
+    end
+    return nil
+end
+
 local function updateGhostRoomTemp()
     local map = S.Workspace:FindFirstChild("Map")
     local zones = map and map:FindFirstChild("Zones")
@@ -457,7 +507,7 @@ local function updateGhostRoomTemp()
 
                     local hist = S.roomTempHistory[z]
                     if not hist then
-                        hist = { samples = {}, wasAboveFreezing = (temp > 0.10), abandoned = false }
+                        hist = { samples = {}, wasAboveFreezing = (temp > 0.10), abandoned = false, provenGhost = false }
                         S.roomTempHistory[z] = hist
                     end
                     if temp > 0.10 then hist.wasAboveFreezing = true end
@@ -468,7 +518,7 @@ local function updateGhostRoomTemp()
                         table.remove(samples, 1)
                     end
 
-                    table.insert(validRooms, { zone = z, temp = temp, hist = hist })
+                    table.insert(validRooms, { zone = z, temp = temp, hist = hist, isOrbRoom = false })
                 end
             end
         end
@@ -489,11 +539,16 @@ local function updateGhostRoomTemp()
 
     table.sort(allTemps)
     local ambientTemp = allTemps[math.ceil(#allTemps / 2)]
-    if maxTemp <= 0.1 and allTemps[1] >= 0 then
+    if maxTemp <= 0.05 and allTemps[1] >= 0 then
         S.ghostRoomTemp = nil; S.ghostRoomName = nil; S.ghostRoomZone = nil
         S.roamRoomZone = nil; S.roamRoomName = nil; S.roamRoomTemp = nil
         S.ghostRoomState = nil
         return
+    end
+
+    local orbMatch = S._findOrbZone(validRooms)
+    if orbMatch then
+        orbMatch.isOrbRoom = true
     end
 
     local allRatesShort, allRatesMed, allRatesLong = {}, {}, {}
@@ -577,19 +632,22 @@ local function updateGhostRoomTemp()
         end
 
         local uninitZero = (math.abs(r.temp) <= 0.005 and not r.freezingConfirmed)
-        local isCoolingFast = (r.dtMed >= 3.0 and r.relDrop10 <= -0.35 and r.relRateMed <= -0.04 and r.relRateShort <= -0.015 and r.warmRise10 < 0.20)
-        local isCoolingSteady = (r.dtLong >= 12.0 and r.relDrop30 <= -0.55 and r.relRateLong <= -0.025 and r.relRateMed <= -0.015 and r.warmRise10 < 0.20)
+        local isCoolingFast = (r.dtMed >= 3.0 and r.relDrop10 <= -0.45 and r.relRateMed <= -0.045 and r.relRateShort <= -0.02 and r.warmRise10 < 0.20)
+        local isCoolingSteady = (r.dtLong >= 12.0 and r.relDrop30 <= -0.65 and r.relRateLong <= -0.025 and r.relRateMed <= -0.015 and r.warmRise10 < 0.20)
         r.isActivelyCooling = (isCoolingFast or isCoolingSteady) and not r.isWarming
 
         if not uninitZero and not r.isWarming and not r.hist.abandoned and isFreezingValue(r.temp) and r.freezingConfirmed and r.warmRise10 < 0.30 then
             r.tier = 4
             r.score = -r.temp
+            r.hist.provenGhost = true
         elseif not uninitZero and not r.isWarming and not r.hist.abandoned and r.temp <= 0.15 and r.warmRise10 < 0.25 then
             r.tier = 3
             r.score = -r.temp
-        elseif r.isActivelyCooling then
+            r.hist.provenGhost = true
+        elseif r.isActivelyCooling or r.isOrbRoom then
             r.tier = 2
-            r.score = (-r.relDrop30) * 2.0 + (-r.relRateMed) * 15.0 + math.max(0, r.ambientDiff) * 0.5
+            r.score = (-r.relDrop30) * 2.0 + (-r.relRateMed) * 15.0 + math.max(0, r.ambientDiff) * 0.5 + (r.isOrbRoom and 10.0 or 0)
+            r.hist.provenGhost = true
         elseif not uninitZero and not r.isWarming and not r.hist.abandoned and r.ambientDiff >= 1.2 then
             r.tier = 1
             r.score = r.ambientDiff
@@ -609,22 +667,28 @@ local function updateGhostRoomTemp()
         chosen = best
         S.lastGhostRoomSwitch = now
     elseif best and best.zone ~= curEntry.zone then
-        local sinceSwitch = now - (S.lastGhostRoomSwitch or 0)
-        if best.tier > curEntry.tier then
-            if best.tier >= 3 or curEntry.tier == 0 or curEntry.isWarming or curEntry.hist.abandoned or (curEntry.tier == 1 and best.tier == 2) or sinceSwitch >= 3.0 then
-                chosen = best
-                S.lastGhostRoomSwitch = now
-            end
-        elseif best.tier == curEntry.tier then
-            if best.tier >= 3 and best.temp < curEntry.temp - 0.30 then
-                chosen = best
-                S.lastGhostRoomSwitch = now
-            elseif best.tier == 2 and best.score > curEntry.score + 1.5 and sinceSwitch >= 3.0 then
-                chosen = best
-                S.lastGhostRoomSwitch = now
-            elseif best.tier <= 1 and best.score > curEntry.score + 0.50 and sinceSwitch >= 2.0 then
-                chosen = best
-                S.lastGhostRoomSwitch = now
+        local curProven = (curEntry.hist.provenGhost == true)
+        local bestProven = (best.tier >= 2) or (best.hist.provenGhost == true)
+        if curProven and not bestProven then
+            chosen = curEntry
+        else
+            local sinceSwitch = now - (S.lastGhostRoomSwitch or 0)
+            if best.tier > curEntry.tier then
+                if best.tier >= 3 or curEntry.tier == 0 or curEntry.isWarming or curEntry.hist.abandoned or (curEntry.tier == 1 and best.tier == 2) or sinceSwitch >= 3.0 then
+                    chosen = best
+                    S.lastGhostRoomSwitch = now
+                end
+            elseif best.tier == curEntry.tier then
+                if best.tier >= 3 and best.temp < curEntry.temp - 0.30 then
+                    chosen = best
+                    S.lastGhostRoomSwitch = now
+                elseif best.tier == 2 and best.score > curEntry.score + 1.5 and sinceSwitch >= 3.0 then
+                    chosen = best
+                    S.lastGhostRoomSwitch = now
+                elseif best.tier <= 1 and best.score > curEntry.score + 0.50 and sinceSwitch >= 2.0 then
+                    chosen = best
+                    S.lastGhostRoomSwitch = now
+                end
             end
         end
     end
@@ -637,8 +701,10 @@ local function updateGhostRoomTemp()
         S.ghostRoomState = "FREEZING"
     elseif math.floor(chosen.temp * 100 + 0.5) <= 12 and not (math.abs(chosen.temp) <= 0.005 and not chosen.freezingConfirmed) then
         S.ghostRoomState = "CAP_010"
-    elseif chosen.isActivelyCooling or (chosen.ambientDiff >= 1.2 and not chosen.isWarming) then
+    elseif chosen.isActivelyCooling or chosen.isOrbRoom then
         S.ghostRoomState = "COOLING"
+    elseif chosen.hist.provenGhost then
+        S.ghostRoomState = "CONFIRMED"
     else
         S.ghostRoomState = "SCANNING"
     end
@@ -2363,7 +2429,7 @@ local function scanGhostRoomESP()
         elseif state == "CAP_010" then
             color = Color3.fromRGB(80, 220, 255)
             tag = "GHOST ROOM (0.10)"
-        elseif state == "COOLING" then
+        elseif state == "COOLING" or state == "CONFIRMED" then
             color = Color3.fromRGB(100, 180, 255)
             tag = "GHOST ROOM"
         else
