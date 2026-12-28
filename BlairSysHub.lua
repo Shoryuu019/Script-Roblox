@@ -1,4 +1,4 @@
---[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix ]]
+--[[ SysHub - Blair v6.9.37 (Spirit Box check all) + Sprint Fix v6.5 (StaminaController Bypass) + Ghostsweeper Auto-Flag + Delta Register Limit Fix + Thermometer Sync ]]
 local S = {}
 
 S.shared = (getgenv and getgenv()) or _G
@@ -130,8 +130,13 @@ S._customSpeedBind = nil
 S._wsGuardFlag = false
 S._staminaCtrl = nil
 
+-- [PATCH 1] State untuk thermometer reading
+S.thermometerReading = nil
+S.thermometerTick = 0
+S.thermometerValueObj = nil
+
 -- ============================================================
--- RESPONSIVE NOTIFICATION SYSTEM (custom GUI, anti-rate-limit)
+-- RESPONSIVE NOTIFICATION SYSTEM
 -- ============================================================
 local safeNotify = (function()
     local TweenService = game:GetService("TweenService")
@@ -358,9 +363,26 @@ local function updateAutoStatusText()
         elseif S.ghostRoomState == "SCANNING" then
             stateTag = " [Mencari / Belum Turun]"
         end
-        tempStr = "\nSuhu Ghost Room: " .. string.format("%.2f", S.ghostRoomTemp) .. " C"
+        tempStr = "\nSuhu Ghost Room (zone): " .. string.format("%.2f", S.ghostRoomTemp) .. " C"
         if S.ghostRoomName then tempStr = tempStr .. " (" .. S.ghostRoomName .. ")" end
         tempStr = tempStr .. stateTag
+
+        -- [PATCH 2] Tampilkan bacaan thermometer real dari posisi player
+        if S.thermometerReading ~= nil and (tick() - S.thermometerTick) < 5 then
+            tempStr = tempStr .. "\nThermometer (posisi kamu): " .. string.format("%.2f", S.thermometerReading) .. " C"
+            if S.ghostRoomZone and S.LocalPlayer.Character then
+                local hrp = S.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local okIn = S._pointInZone(S.ghostRoomZone, hrp.Position, 0.05, 1.0)
+                    if okIn and math.abs(S.thermometerReading - S.ghostRoomTemp) > 0.15 then
+                        tempStr = tempStr .. "  [⚠ beda dgn zone]"
+                    end
+                end
+            end
+        else
+            tempStr = tempStr .. "\nThermometer: (belum dipegang / stale)"
+        end
+
         if S.ghostEspRoomName then
             local gTempStr = (S.ghostEspRoomTemp ~= nil) and (" (" .. string.format("%.2f", S.ghostEspRoomTemp) .. " C)") or ""
             local huntStr = S.ghostEspHunting and " [HUNTING]" or ""
@@ -808,6 +830,26 @@ local function updateGhostRoomTemp()
         S.ghostRoomState = "CONFIRMED"
     else
         S.ghostRoomState = "SCANNING"
+    end
+
+    -- [PATCH 3] Validasi ghost room pakai thermometer jika player berdiri di dalamnya
+    if S.thermometerReading ~= nil and (tick() - S.thermometerTick) < 2
+       and S.LocalPlayer.Character then
+        local hrp = S.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local okIn = S._pointInZone(chosen.zone, hrp.Position, 0.05, 1.0)
+            if okIn then
+                local diff = math.abs(S.thermometerReading - chosen.temp)
+                if diff > 0.5 then
+                    S.ghostRoomTemp = S.thermometerReading
+                    if isFreezingValue(S.thermometerReading) then
+                        S.ghostRoomState = "FREEZING"
+                    elseif math.floor(S.thermometerReading * 100 + 0.5) <= 12 then
+                        S.ghostRoomState = "CAP_010"
+                    end
+                end
+            end
+        end
     end
 
     local roamCandidate = nil
@@ -1604,13 +1646,23 @@ local function hookEMF(t)
     end)
 end
 
+-- [PATCH 1] hookThermometer capture value
 local function hookThermometer(t)
     if not t or S.hookedTools[t] then return end
     S.hookedTools[t] = true
     for _, v in ipairs(t:GetDescendants()) do
-        if v:IsA("BoolValue") and v.Name:lower():find("freez") then hookBoolValue(v, "Freezing Temperatures")
+        if v:IsA("BoolValue") and v.Name:lower():find("freez") then
+            hookBoolValue(v, "Freezing Temperatures")
         elseif v:IsA("NumberValue") and (v.Name:lower():find("temp") or v.Name:lower():find("freez")) then
-            hookNumberValue(v, function(val) if typeof(val) == "number" then refreshAutoStatusUI() end end)
+            S.thermometerValueObj = v
+            local function capture()
+                if typeof(v.Value) ~= "number" then return end
+                S.thermometerReading = v.Value
+                S.thermometerTick = tick()
+                refreshAutoStatusUI(true)
+            end
+            capture()
+            v:GetPropertyChangedSignal("Value"):Connect(capture)
         end
     end
 end
@@ -1766,7 +1818,7 @@ local function disablePromptWatcher()
 end
 
 -- ============================================================
--- INFINITE STAMINA + SPRINT BOOST v6.5 (StaminaController Hook)
+-- INFINITE STAMINA + SPRINT BOOST v6.5
 -- ============================================================
 S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}
 S.LastStaminaScan = 0
@@ -1867,7 +1919,7 @@ local function scanStaminaAll()
     if maxSeen > S.ASK_STAMINA_MAX then S.ASK_STAMINA_MAX = maxSeen end
     for nv in pairs(S.StaminaNumberValues) do if not nv.Parent then S.StaminaNumberValues[nv] = nil end end
     local attrTargets = {S.LocalPlayer}
-    if S.LocalPlayer.Character then 
+    if S.LocalPlayer.Character then
         table.insert(attrTargets, S.LocalPlayer.Character)
         local hum = S.LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
         if hum then table.insert(attrTargets, hum) end
@@ -2269,7 +2321,7 @@ local function findGeneratorCFrame()
 end
 
 -- ============================================================
--- GHOSTSWEEPER AUTO-FLAG
+-- GHOSTSWEEPER AUTO-FLAG (merge dengan File 3)
 -- ============================================================
 local function findGhostSweeperGui()
     local pg = S.LocalPlayer:FindFirstChild("PlayerGui")
@@ -2374,6 +2426,7 @@ local function installGhostSweeperHook()
         end
     end
 
+    -- === MERGE POINT: File 3 masuk dari sini ===
     local origChord = BoardClass.Chord
     if origChord then
         BoardClass.Chord = function(self, ...)
@@ -2387,7 +2440,7 @@ local function installGhostSweeperHook()
 end
 
 -- ============================================================
--- ESP
+-- ESP (dari File 3)
 -- ============================================================
 S.espFolder = Instance.new("Folder")
 S.espFolder.Name = "SysHub_ESP_Holder"
@@ -2957,6 +3010,7 @@ task.spawn(function()
             S.StaminaNumberValues, S.StaminaAttrTargets = {}, {}; S.LastStaminaScan = 0; S.LastForceStamina = 0; S.LastRemoteRetry = 0
             S.lastHuntNotify = 0; S.statusUpdateFailures = 0
             S.ghostSweeperLastFlaggedBoard = nil
+            S.thermometerReading = nil; S.thermometerTick = 0; S.thermometerValueObj = nil
             for tag in pairs(S.espTrackers) do clearESP(tag) end
             refreshAutoStatusUI(true)
         end
